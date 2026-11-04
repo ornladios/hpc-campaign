@@ -103,3 +103,39 @@ Provenance can be added with explicit calls to the `Manager` API, such as
 `add_variable()`, `add_activity()`, `add_agent()`, and `add_plan()`. Existing
 W3C PROV documents can also be stored with `add_prov_document()`. Creating a
 campaign archive does not accept provenance records as creation arguments.
+
+## ACA 0.8 format changes
+
+### Ability to merge changes from divergent copies of the same campaign
+
+Archives now record persistent identities and transactional change history.
+Upgrade an existing archive once before copying it, then preview or apply merges
+between copies. See [the merge workflow and protocol](docs/aca08-merge.md).
+
+### Importing a TAR file
+
+Read a local, uncompressed TAR and register its text (including compressed text),
+BP, HDF5 and image datasets as non-embedded replicas:
+
+```sh
+hpc_campaign manager collection.aca tar /scratch/1.tar
+hpc_campaign manager collection.aca tar /scratch/1.tar /scratch/1.tar.idx \
+  --host storage.example.org --directory /collections/pubchem --protocol https \
+  --include-patterns '^323/' '^78/' --exclude-patterns 'Hessian'
+```
+
+The optional index selects only listed members. Its CSV rows retain the format
+`type,offset,data_offset,size,"member/path"`, with an optional sixth field `embed`
+to embed individual text or image members. Without an index, all supported members
+are considered. Filters use Python regular expressions against TAR dataset paths;
+any include may match, and excludes take precedence. BP directories form one dataset.
+Existing datasets with the same name and format receive another replica.
+
+Destination options describe the final TAR location; the TAR must still be locally
+readable during import. Defaults are the local host, TAR parent directory, and `fs`.
+The TAR basename is retained at the destination. Metadata needed to describe BP and
+HDF5 datasets is stored as with the `data` command.
+
+The Python API provides the same behavior through
+`Manager.tar(file, index=None, include_patterns=None, exclude_patterns=None,
+host=None, directory=None, protocol="fs")` (options after `index` are keyword-only).
