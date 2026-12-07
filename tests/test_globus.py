@@ -127,13 +127,54 @@ def test_existing_host_endpoint_requires_explicit_edit(tmp_path, monkeypatch):
     assert hosts.read_text() == text
 
 
-def test_reject_endpoint_in_authenticated_mode(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("ADIOS2_GLOBUS_RUNTIME_DIR", str(tmp_path))
+def test_login_with_explicit_endpoint_requests_both_scopes_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(globus.Path, "home", lambda: tmp_path)
+    runtime = tmp_path / "runtime"
+    monkeypatch.setenv("ADIOS2_GLOBUS_RUNTIME_DIR", str(runtime))
+    calls = []
+    token = SimpleNamespace(access_token="fixture-token", expires_at_seconds=123456)
+    app = SimpleNamespace(
+        add_scope_requirements=calls.append,
+        login=lambda: calls.append("login"),
+        token_storage=SimpleNamespace(get_token_data=lambda collection: token if collection == COLLECTION else None),
+    )
+    monkeypatch.setitem(
+        sys.modules, "globus_sdk", SimpleNamespace(UserApp=lambda *_, **__: app, GlobusAppConfig=SimpleNamespace)
+    )
+
+    globus.main(["login", "--endpoint", ORIGIN, COLLECTION, "--client-id", CLIENT])
+
+    scope_base = f"https://auth.globus.org/scopes/{COLLECTION}"
+    assert calls == [{COLLECTION: [f"{scope_base}/https", f"{scope_base}/data_access"]}, "login"]
+    assert json.loads((runtime / f"{COLLECTION}.json").read_text()) == {
+        "origin": ORIGIN,
+        "access_token": token.access_token,
+        "expires_at": token.expires_at_seconds,
+    }
+    hosts = tmp_path / ".config/hpc-campaign/hosts.yaml"
+    assert yaml.safe_load(hosts.read_text())[COLLECTION]["globus-https"]["endpoint"] == ORIGIN
+
+
+def test_login_reports_sdk_error_without_response(monkeypatch, capsys):
+    class SDKError(Exception):
+        pass
+
+    def fail_login():
+        raise SDKError("sensitive response fixture")
+
+    app = SimpleNamespace(add_scope_requirements=lambda _: None, login=fail_login)
+    monkeypatch.setitem(
+        sys.modules,
+        "globus_sdk",
+        SimpleNamespace(UserApp=lambda *_, **__: app, GlobusAppConfig=SimpleNamespace, GlobusError=SDKError),
+    )
     with pytest.raises(SystemExit) as error:
-        globus.main(["login", "--endpoint", ORIGIN, COLLECTION])
-    assert error.value.code == 2
-    assert "--endpoint requires --anonymous" in capsys.readouterr().err
-    assert list(tmp_path.iterdir()) == []
+        globus.main(["login", "--endpoint", ORIGIN, COLLECTION, "--client-id", CLIENT])
+
+    assert error.value.code == 1
+    diagnostic = capsys.readouterr().err
+    assert "Globus discovery or authorization failed (SDKError)" in diagnostic
+    assert "sensitive response fixture" not in diagnostic
 
 
 def test_reject_insecure_runtime_directory(tmp_path, monkeypatch):

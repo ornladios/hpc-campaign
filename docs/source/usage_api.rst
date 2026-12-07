@@ -90,59 +90,125 @@ Other `system` types that are allowed but for now not understood by ADIOS2 reade
     note="This is an example TAR file stored on an HTTPS server"
   )
 
-For a Globus collection, use its UUID as ``host`` and an absolute path in the
-collection as ``directory``. Use ``archived_replica`` to attach the collection
-object to an existing dataset and carry over any embedded HDF5 or BP5 metadata.
+.. _globus-campaign-workflow:
+
+.. rubric:: Globus campaign workflow
+
+The public ORNL Constellation examples use collection UUID
+``57618e0a-2c99-45ff-9694-24141b92fa17`` and its HTTPS origin
+``https://g-e320e6.63720f.75bc.data.globus.org``.
+
+.. rubric:: Add a dataset to a campaign
+
+Registering a Globus replica needs the collection UUID and the path to the
+copy already on the collection. For HDF5 or BP5, first ingest metadata from
+a local copy or use a dataset already in the campaign. Creating the archive
+and adding the replica require **no Globus authentication** when you already
+have this information. The archive stores the UUID and path. You configure
+the HTTPS endpoint when preparing to read the archive.
+
+Run this example from a directory containing the local Chimera HDF5 file.
+It creates ``constellation.aca`` with a replica on ORNL Constellation:
 
 .. code-block:: python
 
-  _, dir_id, archive_id = manager.add_archival_storage(
-      system="globus",
-      host="57618e0a-2c99-45ff-9694-24141b92fa17",
-      directory="/collection/path",
-  )
-  manager.archived_replica("dataset", dir_id, archive_id, newpath="dataset.bp")
+  from pathlib import Path
 
-Install ``hpc-campaign[globus]`` to prepare credentials with the CLI. The login
-command uses the registered hpc-campaign native app by default. Each user
-signs in with their Globus identity and receives a collection access token.
+  from hpc_campaign.manager import Manager
+
+  local = Path("Chimera/D15-3D_Observer-Neutrino_001-500km.h5")
+  manager = Manager("constellation.aca", campaign_store=str(Path.cwd()))
+  manager.open(create=True)
+  try:
+      manager.data(local, name="neutrinos")
+      _, directory_id, archive_id = manager.add_archival_storage(
+          system="globus",
+          host="57618e0a-2c99-45ff-9694-24141b92fa17",
+          directory=(
+              "/gen101/world-shared/doi-data/OLCF/202611/10.13139_OLCF_17425950/"
+              "D15-3D-500km-Public/Observer"
+          ),
+      )
+      manager.archived_replica(
+          "neutrinos", directory_id, archive_id, newpath=local.name, move=True
+      )
+  finally:
+      manager.close()
+
+Here ``move=True`` makes Globus the active replica in the catalog. The local
+file stays on disk. Authentication for opening a protected source file or
+looking up a collection through the Transfer API belongs to that separate
+operation.
+
+.. rubric:: Read a public dataset with ADIOS2
+
+For a public HTTPS object, ADIOS2 needs the collection UUID's HTTPS entry
+in ``~/.config/hpc-campaign/hosts.yaml``. Anonymous reads require **no browser
+login and no access token**. On a machine where the entry is already
+configured, run ``bpls constellation.aca`` directly.
+
+To set up the same collection on a new machine, run:
 
 .. code-block:: console
 
-  hpc_campaign globus login COLLECTION_UUID
+  hpc_campaign globus login 57618e0a-2c99-45ff-9694-24141b92fa17 \
+    --anonymous --endpoint https://g-e320e6.63720f.75bc.data.globus.org
+  bpls -d -s 0 -c 4 constellation.aca neutrinos/Number
 
-Set ``HPC_CAMPAIGN_GLOBUS_CLIENT_ID`` to use another registered native app.
-The ``--client-id`` option takes precedence over the environment variable.
-
-For a public collection with a known HTTPS origin, prepare its profile without
-browser login or a client ID.
-
-.. code-block:: console
-
-  hpc_campaign globus login COLLECTION_UUID --anonymous --endpoint https://collection.example.org
-
-When the HTTPS origin is unknown, use ``--anonymous`` without ``--endpoint`` to
-discover the endpoint through Globus Auth. The CLI records the endpoint in
-``~/.config/hpc-campaign/hosts.yaml`` using the collection UUID as the host:
+The setup command writes this entry and clears any saved token for the
+collection in the selected credential directory. You can also add the
+entry directly:
 
 .. code-block:: yaml
 
   57618e0a-2c99-45ff-9694-24141b92fa17:
     globus-https:
       protocol: https
-      endpoint: https://collection.example.org
+      endpoint: https://g-e320e6.63720f.75bc.data.globus.org
 
-You can add this entry directly for a public collection. For an existing entry,
-update its endpoint in ``hosts.yaml`` before running login again. If you used an
-earlier release with JSON-only profiles, rerun the setup command to populate
-``hosts.yaml``.
+When the public collection's HTTPS origin is unknown, use ``--anonymous``
+without ``--endpoint``. That form asks for Transfer API authorization to
+discover the endpoint and creates an anonymous reader profile.
 
-For authenticated reads, login also stores an owner-only access token under
-``~/.config/hpc-campaign/globus``. Set ``ADIOS2_GLOBUS_RUNTIME_DIR`` for both
-commands to use a different credential directory, including one accessible
-from the nodes running an MPI job. The token is bound to the endpoint and
-must be renewed by running login again when it expires. ADIOS2 requires a
-Unix build with libcurl and an HTTPS endpoint that supports byte ranges.
+.. rubric:: Read a protected dataset with ADIOS2
+
+Use the collection UUID recorded for the protected replica and sign in with
+a Globus identity that has read permission on that path. Substitute the
+UUID and archive for your protected dataset. The Constellation object
+above is the public example.
+
+.. code-block:: console
+
+  hpc_campaign globus login PRIVATE_COLLECTION_UUID
+  bpls private.aca
+
+The first browser authorization lets hpc-campaign look up the collection
+through the Transfer API. The second requests its ``https`` scope and, for a
+non-High Assurance mapped collection, ``data_access``.
+
+For a protected collection with a known HTTPS origin that offers both
+scopes, pass ``--endpoint`` to request them in **one browser authorization**:
+
+.. code-block:: console
+
+  hpc_campaign globus login PRIVATE_COLLECTION_UUID \
+    --endpoint https://private-collection.example.org
+  bpls private.aca
+
+This form skips Transfer API discovery. For a protected guest collection
+that offers only ``https``, use the discovery form above. See the
+`Globus HTTPS scope requirements
+<https://docs.globus.org/globus-connect-server/v5/https-access-collections/#required-scopes>`_.
+
+Install ``hpc-campaign[globus]`` for browser login. The registered
+hpc-campaign native app is the default. Set ``HPC_CAMPAIGN_GLOBUS_CLIENT_ID``
+or pass ``--client-id`` to use another native app. The login command stores
+the collection token in an owner-only file in ``~/.config/hpc-campaign/globus``.
+Set ``ADIOS2_GLOBUS_RUNTIME_DIR`` for both programs to use another credential
+directory, including one accessible from the nodes running an MPI job.
+``bpls`` reads the saved token and opens no browser. Run the login command
+again when the token expires. ADIOS2 needs a Unix build with libcurl and a
+collection that supports HTTPS byte ranges.
 
 Replicas of datasets then can be created (in the campaign file) by the `archived_replica` function. Note that hpc-campaign does not copy/move files on disk, someone else has to do that. These commands only record the action into the campaign archive file. 
 
