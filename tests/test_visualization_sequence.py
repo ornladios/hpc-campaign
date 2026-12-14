@@ -6,13 +6,21 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from hpc_campaign.info import format_image_associations, format_info
+from hpc_campaign.info import VisualizationItemInfo, VisualizationSequenceInfo, format_image_associations, format_info
 from hpc_campaign.manager import Manager
 from hpc_campaign.manager import main as manager_main
 from hpc_campaign.manager_args import ArgParser
 
 repo_root = Path(__file__).resolve().parents[1]
 data_dir = repo_root / "data"
+
+
+def test_visualization_sequence_info_preserves_positional_items_argument():
+    item = VisualizationItemInfo(0, "IMAGE", "item-uuid", None, 1, "image.png", "IMAGE")
+    sequence = VisualizationSequenceInfo("sequence", "image", None, None, None, None, [], [item])
+
+    assert sequence.items == [item]
+    assert sequence.source_files == []
 
 
 def test_visualization_sequence_single_source(tmp_path: Path):
@@ -148,6 +156,68 @@ def test_add_image_tar_registers_ordered_sequences_and_tar_replicas(tmp_path: Pa
         assert (replica.resolution.x, replica.resolution.y) == (8, 6)
 
     manager.close()
+
+
+def test_visualization_sequences_allow_no_variable_file_or_any_associations(tmp_path: Path):
+    image_path = tmp_path / "standalone.png"
+    Image.new("RGB", (8, 8), color="purple").save(image_path)
+    text_path = tmp_path / "readme.txt"
+    text_path.write_text("Campaign notes", encoding="utf-8")
+
+    manager = Manager(archive="unassociated_visualizations.aca", campaign_store=str(tmp_path))
+    manager.open(create=True, truncate=True)
+    manager.text(str(text_path), name="notes/readme.txt", store=True)
+    manager.image(str(image_path), name="images/standalone.png", store=True)
+    manager.visualization(
+        images=[image_path],
+        sequence_name="campaign/api_no_associations",
+        store=True,
+    )
+
+    file_only_id = manager.visualization_sequence(
+        name="campaign/file_only",
+        vis_type="image",
+        variables=[],
+        items=[{"type": "IMAGE", "name": "images/standalone.png"}],
+        source_files=[{"dataset": "notes/readme.txt", "role": "context"}],
+    )
+    unassociated_id = manager.visualization_sequence(
+        name="campaign/no_associations",
+        vis_type="image",
+        variables=[],
+        items=[{"type": "IMAGE", "name": "images/standalone.png"}],
+    )
+    assert file_only_id > 0
+    assert unassociated_id > file_only_id
+
+    info_data = manager.info(list_replicas=True, list_files=True)
+    sequences = {sequence.name: sequence for sequence in info_data.visualization_sequences.values()}
+    file_only = sequences["campaign/file_only"]
+    assert file_only.variables == []
+    assert [(entry.dataset_name, entry.role, entry.file_format) for entry in file_only.source_files] == [
+        ("notes/readme.txt", "context", "TEXT")
+    ]
+    assert sequences["campaign/no_associations"].variables == []
+    assert sequences["campaign/no_associations"].source_files == []
+    assert sequences["campaign/api_no_associations"].variables == []
+    assert sequences["campaign/api_no_associations"].source_files == []
+    output = format_info(info_data)
+    assert "context file: notes/readme.txt (TEXT)" in output
+
+    manager.close()
+
+
+def test_image_tar_sequence_accepts_null_source_files():
+    sequence, _image_names = Manager._normalize_image_tar_sequence(
+        {
+            "name": "campaign/guide",
+            "vis_type": "image",
+            "items": [{"type": "IMAGE", "name": "campaign/guide.png"}],
+            "source_files": None,
+        }
+    )
+
+    assert sequence["source_files"] == []
 
 
 def test_add_image_tar_rolls_back_when_later_sequence_is_invalid(tmp_path: Path):
@@ -400,6 +470,7 @@ def test_visualization_sequence_multi_source_with_thumbnail(tmp_path: Path):
             {"name": "rho", "role": "background", "source_dataset": "output_a"},
             {"name": "current_z", "role": "contour", "source_dataset": "output_b"},
         ],
+        source_files=["output_a", {"dataset": "output_b", "role": "comparison"}],
         items=[{"type": "IMAGE", "name": "thumb"}],
         thumbnail_name="thumb",
         replace=False,
@@ -414,6 +485,10 @@ def test_visualization_sequence_multi_source_with_thumbnail(tmp_path: Path):
     assert [(entry.role, entry.name, entry.source_dataset_name) for entry in sequence_info.variables] == [
         ("background", "rho", "output_a"),
         ("contour", "current_z", "output_b"),
+    ]
+    assert [(entry.dataset_name, entry.role) for entry in sequence_info.source_files] == [
+        ("output_a", "source"),
+        ("output_b", "comparison"),
     ]
     assert len(sequence_info.items) == 1
     assert sequence_info.items[0].dataset_name == "thumb"

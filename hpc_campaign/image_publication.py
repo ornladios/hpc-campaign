@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from PIL import Image
 
 from .manager_funcs import (
+    _normalize_visualization_file_specs,
     add_dataset_to_archive,
     add_file_to_archive,
     add_image_data,
@@ -20,12 +21,21 @@ from .manager_funcs import (
 )
 
 
-def publish_image(manager, data, *, publication_id, title, variables=None):
-    return _publish(manager, data, publication_id=publication_id, title=title, variables=variables)
+def publish_image(  # pylint: disable=too-many-arguments
+    manager, data, *, publication_id, title, variables=None, source_files=None
+):
+    return _publish(
+        manager,
+        data,
+        publication_id=publication_id,
+        title=title,
+        variables=variables,
+        source_files=source_files,
+    )
 
 
 def publish_video(  # pylint: disable=too-many-arguments
-    manager, data, *, preview, publication_id, title, video_metadata, variables=None
+    manager, data, *, preview, publication_id, title, video_metadata, variables=None, source_files=None
 ):
     return _publish(
         manager,
@@ -33,6 +43,7 @@ def publish_video(  # pylint: disable=too-many-arguments
         publication_id=publication_id,
         title=title,
         variables=variables,
+        source_files=source_files,
         video_data=data,
         video_metadata=video_metadata,
     )
@@ -159,6 +170,7 @@ def _store_associations(manager, record):
             "name": record["image_name"].removesuffix(".png"),
             "vis_type": "plot",
             "variables": record["associations"],
+            "source_files": record["source_files"],
             "items": [item],
             "source_dataset": None,
             "thumbnail_uuid": record["image_uuid"],
@@ -183,8 +195,8 @@ def _store_record(manager, args, location, record):
     add_file_to_archive(args, "", manager.cur, replica_id, now, "publication.json", compress=False, content=payload)
 
 
-def _publish(  # pylint: disable=too-many-arguments
-    manager, data, *, publication_id, title, variables, video_data=None, video_metadata=None
+def _publish(  # pylint: disable=too-many-arguments,too-many-locals
+    manager, data, *, publication_id, title, variables, source_files, video_data=None, video_metadata=None
 ):
     publication_id = str(UUID(publication_id))
     if not isinstance(title, str) or not title.strip() or len(title) > 1024:
@@ -220,6 +232,7 @@ def _publish(  # pylint: disable=too-many-arguments
             "image_sha256": hashlib.sha256(data).hexdigest(),
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
             "associations": associations,
+            "source_files": _normalize_visualization_file_specs(source_files),
         }
         if video_data is not None:
             record.update(
@@ -233,7 +246,7 @@ def _publish(  # pylint: disable=too-many-arguments
         args, location = _store_image(manager, data, record)
         if video_data is not None:
             _store_video(manager, args, location, record, bytes(video_data))
-        if record["associations"]:
+        if record["associations"] or record["source_files"]:
             _store_associations(manager, record)
         _store_record(manager, args, location, record)
     return record

@@ -68,14 +68,15 @@ _CAMPAIGN_SCHEMA_NAME = "__campaign_schema.yaml"
 class _ImageTarSequenceRequired(TypedDict):
     name: str
     vis_type: str
-    variables: Sequence[object]
     items: Sequence[str | Mapping[str, object]]
 
 
 class ImageTarSequence(_ImageTarSequenceRequired, total=False):
     """Visualization sequence fields accepted by ``Manager.add_image_tar``."""
 
+    variables: Sequence[object]
     source_dataset: str
+    source_files: Sequence[str | Mapping[str, str]]
     thumbnail_name: str
     thumbnail_uuid: str
     metadata: object
@@ -633,20 +634,35 @@ class Manager:  # pylint: disable=too-many-public-methods
             self.open(create=True, truncate=False)
         add_image_data(cmd_args, self.cur, self.con)
 
-    def publish_image(self, data: bytes, *, publication_id: str, title: str, variables=None) -> dict:
+    def publish_image(self, data: bytes, *, publication_id: str, title: str, variables=None, source_files=None) -> dict:
         """Atomically embed a PNG, its catalogue record, and optional associations.
 
         ``publication_id`` is an immutable UUID supplied by the caller. Reusing it
         returns the original publication, even if the caller supplies new values.
-        ``variables`` uses the same source-qualified specs as visualization_sequence.
+        ``variables`` and ``source_files`` use the same association specs as visualization_sequence.
         This operation adds no scientific provenance records.
         """
         if not self.connected:
             self.open(create=False)
-        return publish_image(self, data, publication_id=publication_id, title=title, variables=variables)
+        return publish_image(
+            self,
+            data,
+            publication_id=publication_id,
+            title=title,
+            variables=variables,
+            source_files=source_files,
+        )
 
     def publish_video(
-        self, data: bytes, *, preview: bytes, publication_id: str, title: str, video_metadata: dict, variables=None
+        self,
+        data: bytes,
+        *,
+        preview: bytes,
+        publication_id: str,
+        title: str,
+        video_metadata: dict,
+        variables=None,
+        source_files=None,
     ) -> dict:
         """Atomically embed an MP4, PNG poster, record, and optional associations.
 
@@ -667,6 +683,7 @@ class Manager:  # pylint: disable=too-many-public-methods
             title=title,
             video_metadata=video_metadata,
             variables=variables,
+            source_files=source_files,
         )
 
     def scalar_field_data(
@@ -824,6 +841,7 @@ class Manager:  # pylint: disable=too-many-public-methods
                         "variables": sequence["variables"],
                         "items": sequence["items"],
                         "source_dataset": sequence.get("source_dataset"),
+                        "source_files": sequence.get("source_files"),
                         "thumbnail_name": sequence.get("thumbnail_name"),
                         "thumbnail_uuid": sequence.get("thumbnail_uuid"),
                         "metadata": sequence.get("metadata"),
@@ -850,9 +868,9 @@ class Manager:  # pylint: disable=too-many-public-methods
         vis_type = sequence.get("vis_type")
         if not isinstance(vis_type, str) or not vis_type.strip():
             raise ValueError(f"Sequence {name!r} requires a non-empty string vis_type")
-        variables = sequence.get("variables")
-        if not isinstance(variables, Sequence) or isinstance(variables, (str, bytes)) or not variables:
-            raise ValueError(f"Sequence {name!r} requires a non-empty variables list")
+        variables = sequence.get("variables", []) or []
+        if not isinstance(variables, Sequence) or isinstance(variables, (str, bytes)):
+            raise ValueError(f"Sequence {name!r} variables must be a list")
         items = sequence.get("items")
         if not isinstance(items, Sequence) or isinstance(items, (str, bytes)) or not items:
             raise ValueError(f"Sequence {name!r} requires a non-empty ordered items list")
@@ -870,6 +888,12 @@ class Manager:  # pylint: disable=too-many-public-methods
             "variables": variables,
             "items": normalized_items,
         }
+        source_files = sequence.get("source_files", [])
+        if source_files is None:
+            source_files = []
+        if not isinstance(source_files, Sequence) or isinstance(source_files, (str, bytes)):
+            raise ValueError(f"Sequence {name!r} source_files must be a list")
+        normalized_sequence["source_files"] = source_files
         for key in ("source_dataset", "thumbnail_name", "thumbnail_uuid"):
             value = Manager._optional_sequence_string(sequence, key)
             if value is not None:
@@ -934,14 +958,22 @@ class Manager:  # pylint: disable=too-many-public-methods
         self,
         name: str,
         vis_type: str,
-        variables,
-        items,
+        variables=None,
+        items=None,
         source_dataset: str | None = None,
         thumbnail_name: str | None = None,
         thumbnail_uuid: str | None = None,
         metadata=None,
         replace: bool = False,
+        source_files=None,
     ) -> int:
+        """Register an ordered visualization sequence.
+
+        ``variables`` is optional. ``source_files`` may contain dataset names
+        or mappings with ``dataset`` (or ``name``) and an optional ``role``;
+        the default role is ``source``. File associations are independent of
+        variable associations, and both may be omitted.
+        """
         cmd_args = self._build_command_args(
             "visualization_sequence",
             {
@@ -950,6 +982,7 @@ class Manager:  # pylint: disable=too-many-public-methods
                 "variables": variables,
                 "items": items,
                 "source_dataset": source_dataset,
+                "source_files": source_files,
                 "thumbnail_name": thumbnail_name,
                 "thumbnail_uuid": thumbnail_uuid,
                 "metadata": metadata,
@@ -984,7 +1017,16 @@ class Manager:  # pylint: disable=too-many-public-methods
         x_axis: str | None = None,
         y_axis=None,
         verbose: int | None = None,
+        source_files=None,
     ) -> int:
+        """Add images and register them as a visualization sequence.
+
+        Variable associations and ``source_files`` are optional. Each source
+        file may be a dataset name or a mapping with ``dataset`` (or ``name``)
+        and an optional ``role`` (default ``source``). When no variable source
+        is available to infer a sequence name, pass ``name`` or
+        ``sequence_name`` explicitly.
+        """
         image_inputs = self._normalize_visualization_images(images)
         if not image_inputs:
             raise ValueError("visualization requires at least one image")
@@ -1046,6 +1088,7 @@ class Manager:  # pylint: disable=too-many-public-methods
             variables=variable_specs,
             items=[{"type": "IMAGE", "name": logical_name} for logical_name in logical_image_names],
             source_dataset=source_dataset,
+            source_files=source_files,
             thumbnail_name=logical_image_names[int(thumbnail_image)],
             metadata=metadata,
             replace=replace,
@@ -1416,6 +1459,8 @@ class Manager:  # pylint: disable=too-many-public-methods
         return payload, scalar_metadata
 
     def _normalize_visualization_variable_specs(self, variables, source_dataset: str | None):
+        if variables is None:
+            return []
         if isinstance(variables, (str, dict, tuple)):
             variable_list = [variables]
         else:
@@ -1447,8 +1492,6 @@ class Manager:  # pylint: disable=too-many-public-methods
                 normalized.append(item)
                 continue
             raise TypeError(f"Unsupported variable specification: {entry!r}")
-        if not normalized:
-            raise ValueError("visualization requires at least one variable specification")
         for item in normalized:
             if not item.get("source_dataset"):
                 raise ValueError(f"Variable {item.get('name')!r} requires source_dataset")
@@ -1522,7 +1565,7 @@ class Manager:  # pylint: disable=too-many-public-methods
 
     def _default_visualization_name(self, source_dataset: str | None, variables) -> str:
         root = source_dataset
-        if not root:
+        if not root and variables:
             root = variables[0]["source_dataset"]
         if not root:
             root = "visualization"
@@ -1539,11 +1582,13 @@ class Manager:  # pylint: disable=too-many-public-methods
             raise ValueError("Use either name or sequence_name, not both")
         if sequence_name:
             return str(sequence_name)
+        if not variables and not name:
+            raise ValueError("A visualization without variables requires an explicit name or sequence_name")
         if not name:
             return self._default_visualization_name(source_dataset, variables)
         if "/" in str(name):
             return str(name)
-        root = source_dataset or variables[0]["source_dataset"] or "visualization"
+        root = source_dataset or (variables[0]["source_dataset"] if variables else "") or "visualization"
         return f"{root}/visualizations/{name}"
 
     def _resolve_visualization_image_names(
@@ -1687,13 +1732,14 @@ def main(args=None, prog=None):
             )
         elif parser.args.command == "visualization-sequence":
             manifest = _load_json_object(parser.args.manifest, "visualization sequence manifest")
-            _require_manifest_fields(manifest, ("name", "vis_type", "variables", "items"))
+            _require_manifest_fields(manifest, ("name", "vis_type", "items"))
             manager.visualization_sequence(
                 name=manifest["name"],
                 vis_type=manifest["vis_type"],
-                variables=manifest["variables"],
+                variables=manifest.get("variables", []),
                 items=manifest["items"],
                 source_dataset=manifest.get("source_dataset"),
+                source_files=manifest.get("source_files", []),
                 thumbnail_name=manifest.get("thumbnail_name"),
                 thumbnail_uuid=manifest.get("thumbnail_uuid"),
                 metadata=manifest.get("metadata"),

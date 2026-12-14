@@ -92,6 +92,32 @@ def test_movie_associations_use_video_item_and_image_thumbnail(tmp_path, movie_d
     manager.close()
 
 
+def test_video_publication_can_link_source_file_without_variable_associations(tmp_path):
+    manager = Manager(str(tmp_path / "campaign.aca"))
+    manager.open(create=True)
+    text_path = tmp_path / "readme.txt"
+    text_path.write_text("Campaign notes", encoding="utf-8")
+    manager.text(str(text_path), name="notes/readme.txt", store=True)
+
+    preview = io.BytesIO()
+    Image.new("RGB", (16, 12), "blue").save(preview, format="PNG")
+    record = manager.publish_video(
+        b"\x00\x00\x00\x18ftypisom0000",
+        preview=preview.getvalue(),
+        publication_id=str(uuid4()),
+        title="File-associated movie",
+        video_metadata={"width": 16, "height": 12, "frame_count": 1, "fps": 1.0, "duration": 1.0},
+        source_files=[{"dataset": "notes/readme.txt", "role": "context"}],
+    )
+
+    assert record["associations"] == []
+    assert record["source_files"] == [{"dataset": "notes/readme.txt", "role": "context"}]
+    sequence = next(iter(manager.info().visualization_sequences.values()))
+    assert sequence.variables == []
+    assert [(item.dataset_name, item.role) for item in sequence.source_files] == [("notes/readme.txt", "context")]
+    manager.close()
+
+
 def test_record_failure_rolls_back_movie_preview_and_associations(tmp_path, movie_data, monkeypatch):
     manager = Manager(str(tmp_path / "campaign.aca"))
     manager.open(create=True)
@@ -106,6 +132,7 @@ def test_record_failure_rolls_back_movie_preview_and_associations(tmp_path, movi
         "resolution",
         "visualization_sequence",
         "visualization_variable",
+        "visualization_file",
         "visualization_item",
     ]
     before = {t: [tuple(r) for r in manager.con.execute(f"select * from {t}")] for t in tables}
@@ -118,7 +145,13 @@ def test_record_failure_rolls_back_movie_preview_and_associations(tmp_path, movi
 
     monkeypatch.setattr(publication, "add_file_to_archive", fail_record)
     with pytest.raises(RuntimeError, match="movie record write failed"):
-        publish(manager, movie_data, str(uuid4()), variables=[{"name": "temperature", "source_dataset": "output"}])
+        publish(
+            manager,
+            movie_data,
+            str(uuid4()),
+            variables=[{"name": "temperature", "source_dataset": "output"}],
+            source_files=[{"dataset": "output", "role": "source"}],
+        )
     assert {t: [tuple(r) for r in manager.con.execute(f"select * from {t}")] for t in tables} == before
     assert not manager.con.in_transaction
     manager.close()
