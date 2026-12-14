@@ -50,9 +50,46 @@ or can be accessed without installation by setting PYTHONPATH
 Versions
 --------
 
-ACA 0.6 version is compatible with ADIOS 2.11.0
+.. csv-table:: ADIOS2 version that can read an ACA version  
+  :header: "ACA version", "ADIOS2 version"
+  :width: 100%
+  :widths: auto
+  :align: center
 
-ACA 0.7 version is compatible with ADIOS 2.12.0
+  "0.6", "2.11.0"
+  "0.7", "2.12.0, 2.13.0"
+
+.. list-table:: Suggested ADIOS2 version for hpc-campaign version
+  :header-rows: 1
+  :width: 65%
+  :widths: 20,20,20,20
+  :align: center
+
+  * - | hpc-campaign
+      | version
+    - | Minimum
+      | ADIOS2 version
+    - | Suggested
+      | ADIOS2 version
+    - | Suggested adios2
+      | python package
+      | version
+  * - 0.6
+    - 2.11.0
+    - 2.11.0
+    - adios2>=2.11.0.1014
+  * - 0.7
+    - 2.12.0
+    - 2.13.0
+    - adios2>=2.13.0.3000
+  * - 0.7.1
+    - 2.12.1
+    - 2.13.0
+    - adios2>=2.13.0.3000
+  * - 0.7.2
+    - 2.12.1
+    - 2.13.0
+    - adios2>=2.13.0.3000
 
 Setup 
 -----

@@ -8,6 +8,7 @@ The Python command `hpc_campaign` is the entry point to all commands:
 * **ls**  Lists the available campaign archives, all or those that matches an expression
 * **rm**  Remove campaign archives, those that matches an expression
 * **manager** The main command with many sub-commands to create/delete/update a campaign archive
+* **index** Builds and manages a Campaign Index (``.acx``) over campaign archives. See :ref:`campaign-index` for commands, options, and examples.
 * **taridx**  Creates an index from a TAR file that can be used to point to replicas on an archival storage
 * **cache** List/clear the content of the local cache
 

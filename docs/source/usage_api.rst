@@ -9,6 +9,8 @@ Usage in Python
 
 `Manager` is the class for creating, modifying, and viewing campaign archive files (`.aca`). It enables full lifecycle management for datasets, replicas, and archival storage locations.
 
+Use ``hpc_campaign.Index`` to build and manage a Campaign Index (``.acx``) over campaign archives. See :ref:`campaign-index` for methods, options, and examples.
+
 A campaign archive name without the required `.aca` extension will be automatically corrected. Relative paths for archive names are resolved using the `campaignstorepath` defined in `~/.config/hpc-campaign/config.yaml` unless directly specified when creating a Manager object. 
 
 

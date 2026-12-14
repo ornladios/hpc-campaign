@@ -65,7 +65,7 @@ should be running and healthy. They publish only loopback ports:
 * XRootD HTTP: ``127.0.0.1:8080``
 
 Option 1: Export the generated campaigns from the Docker container
-----------------------------------------------------------------
+------------------------------------------------------------------
 
 The setup job writes ten ACA files to a Docker volume rather than the source
 tree. From the repository root, copy them to an ignored host build directory::
@@ -89,6 +89,8 @@ use logical names that can be redirected through the host configuration below.
 
 Option 2: Generate the campaigns on the host directly
 -----------------------------------------------------
+
+.. code-block:: bash
 
    HPC_CAMPAIGN_DIR=<hpc-campaign-source-dir>
    python3 ${HPC_CAMPAIGN_DIR}/tests/integration/create_campaigns.py  \

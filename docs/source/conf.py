@@ -7,7 +7,7 @@ copyright = "2024, ORNL ADIOS Team"
 author = "Norbert Podhorszki"
 
 version = "0.7"
-release = "0.7.1"
+release = "0.7.2"
 
 # -- General configuration
 
