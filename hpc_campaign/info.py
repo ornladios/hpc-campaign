@@ -1,3 +1,5 @@
+# pylint: disable=too-many-lines
+
 import argparse
 import json
 import sqlite3
@@ -148,6 +150,16 @@ class VisualizationItemInfo:
 
 
 @dataclass
+class VisualizationFileInfo:
+    """Explicit file association for a visualization sequence."""
+
+    dataset_id: int
+    dataset_name: str
+    file_format: str
+    role: str
+
+
+@dataclass
 class VisualizationSequenceInfo:  # pylint: disable=too-many-instance-attributes
     """Visualization sequence metadata entry."""
 
@@ -159,6 +171,7 @@ class VisualizationSequenceInfo:  # pylint: disable=too-many-instance-attributes
     metadata: str | None
     variables: list[VisualizationVariableInfo] = field(default_factory=list)
     items: list[VisualizationItemInfo] = field(default_factory=list)
+    source_files: list[VisualizationFileInfo] = field(default_factory=list)
 
 
 @dataclass
@@ -696,7 +709,7 @@ def collect_info(  # pylint: disable=too-many-locals,too-many-statements
     res_tables = sql_execute(
         cur,
         "select name from sqlite_master where type = 'table' and name in "
-        "('visualization_sequence', 'visualization_variable', 'visualization_item')",
+        "('visualization_sequence', 'visualization_variable', 'visualization_file', 'visualization_item')",
     )
     available_tables = {row[0] for row in res_tables.fetchall()}
 
@@ -741,6 +754,28 @@ def collect_info(  # pylint: disable=too-many-locals,too-many-statements
                     role=row["role"],
                     source_dataset_id=int(row["datasetid"]),
                     source_dataset_name=row["dataset_name"],
+                )
+            )
+
+    if "visualization_file" in available_tables:
+        res_vis_files = sql_execute(
+            cur,
+            "select vf.visid, vf.datasetid, d.name as dataset_name, "
+            "d.fileformat as dataset_fileformat, vf.role "
+            "from visualization_file as vf "
+            "join dataset as d on d.rowid = vf.datasetid "
+            "order by vf.visid, vf.datasetid, vf.role",
+        )
+        for row in res_vis_files:
+            sequence_info = info_datasets.visualization_sequences.get(int(row["visid"]))
+            if sequence_info is None:
+                continue
+            sequence_info.source_files.append(
+                VisualizationFileInfo(
+                    dataset_id=int(row["datasetid"]),
+                    dataset_name=str(row["dataset_name"]),
+                    file_format=str(row["dataset_fileformat"]),
+                    role=str(row["role"] or "source"),
                 )
             )
 
@@ -888,6 +923,10 @@ def format_info(info_data: InfoResult) -> str:  # pylint: disable=too-many-state
                         f"      {variable_info.role}: {variable_info.name} "
                         + f"(dataset {variable_info.source_dataset_name})"
                     )
+            for source_file in sequence_info.source_files:
+                lines.append(
+                    f"      {source_file.role} file: {source_file.dataset_name} " + f"({source_file.file_format})"
+                )
             if sequence_info.items:
                 item_types = sorted({item.item_type for item in sequence_info.items})
                 lines.append(f"      items: {len(sequence_info.items)} ({', '.join(item_types)})")
@@ -963,6 +1002,9 @@ def format_image_associations(info_data: InfoResult) -> str:
                     f"{variable.role}={variable.name}@{variable.source_dataset_name}" for variable in sequence.variables
                 )
                 lines.append(f"    variables: {variables}")
+            if sequence.source_files:
+                files = ", ".join(f"{source.role}={source.dataset_name}" for source in sequence.source_files)
+                lines.append(f"    files: {files}")
             item_uuids = ", ".join(item.item_uuid for item in sequence.items if item.dataset_name == dataset.name)
             if item_uuids:
                 lines.append(f"    item_uuid: {item_uuids}")

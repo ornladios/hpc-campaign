@@ -323,8 +323,8 @@ dtype automatically unless overridden. Raw byte inputs require --shape and
             description="""
 Add or replace a visualization sequence from a JSON manifest. The manifest
 contains the same fields as the Python Manager.visualization_sequence() API:
-name, vis_type, variables, items, and optional source_dataset, thumbnail_name,
-thumbnail_uuid, metadata, and replace.
+name, vis_type, items, optional variables and source_files, plus optional
+source_dataset, thumbnail_name, thumbnail_uuid, metadata, and replace.
 """,
         )
         parsers["visualization-sequence"] = parser_vis_sequence
