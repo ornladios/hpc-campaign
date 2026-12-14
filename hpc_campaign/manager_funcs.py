@@ -22,7 +22,7 @@ import zlib
 from hashlib import sha1
 from io import BytesIO
 from os import chdir, getcwd, remove, stat
-from os.path import basename, exists, isdir, join
+from os.path import basename, exists, isdir, join, relpath
 from pathlib import Path, PurePosixPath
 from socket import getfqdn
 from time import sleep, time_ns
@@ -34,8 +34,10 @@ from PIL import Image, UnidentifiedImageError
 
 from .config import ACA_VERSION
 from .hdf5_metadata import copy_hdf5_file_without_data, is_hdf5_dataset
+from .merge import ensure_text_storage
 from .prov_store import create_provenance_tables
 from .taridx import TARTYPES
+from .text_compression import inspect_text_storage
 from .utils import (
     CURRENT_TIME,
     get_folder_size,
@@ -888,11 +890,15 @@ def process_text_files(
         ct = statres.st_mtime_ns
         filesize = statres.st_size
         unique_id = uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + entry).hex
+        compression, length = inspect_text_storage(entry)
         ds_id = add_dataset_to_archive(dataset, cur, unique_id, "TEXT", ct)
-        rep_id = add_replica_to_archive(host_id, dir_id, 0, key_id, entry, cur, ds_id, ct, filesize, indent="  ")
+        replica_name = relpath(entry, location) if Path(entry).is_absolute() else entry
+        rep_id = add_replica_to_archive(host_id, dir_id, 0, key_id, replica_name, cur, ds_id, ct, filesize, indent="  ")
+        ensure_text_storage(cur.connection)
+        cur.execute("INSERT OR REPLACE INTO text_storage VALUES (?, ?, ?)", (rep_id, compression, length))
         if args.store:
             filename_as_recorded = str(getattr(args, "filename_as_recorded", "") or basename(entry))
-            add_file_to_archive(args, entry, cur, rep_id, ct, filename_as_recorded)
+            add_file_to_archive(args, entry, cur, rep_id, ct, filename_as_recorded, compress=compression == "none")
 
 
 def process_image(
@@ -1369,6 +1375,13 @@ def archive_dataset(
         filesize,
         indent=indent,
     )
+
+    if fileformat == "TEXT":
+        ensure_text_storage(con)
+        cur.execute(
+            "INSERT OR REPLACE INTO text_storage SELECT ?, compression, lenorig FROM text_storage WHERE replicaid=?",
+            (rep_id, orig_rep_id),
+        )
 
     # if replica has Resolution, copy that to new replica
     res = sql_execute(cur, f"select x, y from resolution where replicaid = {orig_rep_id}")
@@ -1951,6 +1964,7 @@ def create_tables(campaign_file_name: str, con: sqlite3.Connection):
     ensure_visualization_tables(cur, con)
     ensure_scalar_field_tables(cur, con)
     create_provenance_tables(cur)
+    ensure_text_storage(con)
     sql_execute(
         cur,
         "create table archiveidx"

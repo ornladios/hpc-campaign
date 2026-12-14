@@ -39,6 +39,7 @@ REFERENCES = {
     "file": {},
     "repfiles": {"replicaid": "replica", "fileid": "file"},
     "accuracy": {"replicaid": "replica"},
+    "text_storage": {"replicaid": "replica"},
     "resolution": {"replicaid": "replica"},
     "archiveidx": {"archiveid": "archive", "replicaid": "replica"},
     "scalar_field": {"datasetid": "dataset"},
@@ -57,6 +58,7 @@ COLUMNS = {
     "file": "fileid name compression lenorig lencompressed modtime checksum data",
     "repfiles": "replicaid fileid",
     "accuracy": "replicaid accuracy norm relative",
+    "text_storage": "replicaid compression lenorig",
     "resolution": "replicaid x y",
     "archive": "dirid tarname system notes",
     "archiveidx": "archiveid replicaid filename offset offset_data size",
@@ -72,6 +74,7 @@ RELATION_KEYS = {
     "key": ("keyid",),
     "repfiles": ("replicaid", "fileid"),
     "accuracy": ("replicaid",),
+    "text_storage": ("replicaid",),
     "resolution": ("replicaid",),
     "archiveidx": ("archiveid", "replicaid", "filename"),
     "scalar_field": ("datasetid",),
@@ -103,6 +106,8 @@ def _columns(con: sqlite3.Connection, table: str) -> list[str]:
 
 def _check_schema(con: sqlite3.Connection) -> None:
     for table, columns in COLUMNS.items():
+        if table == "text_storage" and not _columns(con, table):
+            continue
         if _columns(con, table) != columns.split():
             raise MergeError(f"Unsupported application schema: {table}")
     allowed = set(REFERENCES) | {
@@ -261,6 +266,8 @@ def install_history(con: sqlite3.Connection) -> None:
     con.execute("CREATE TABLE merge_head (uuid TEXT PRIMARY KEY)")
     # Allocate every identity before encoding references, including forward refs.
     for table in REFERENCES:
+        if table == "text_storage" and not _columns(con, table):
+            continue
         for row in con.execute(f'SELECT rowid, * FROM "{table}"').fetchall():
             entity_uuid = str(uuid.uuid4())
             if table == "key":
@@ -269,6 +276,8 @@ def install_history(con: sqlite3.Connection) -> None:
                 entity_uuid = str(uuid.UUID(row[1]))
             con.execute("INSERT INTO entity_identity VALUES (?, ?, ?, 1)", (table, row[0], entity_uuid))
     for table in REFERENCES:
+        if table == "text_storage" and not _columns(con, table):
+            continue
         columns = _columns(con, table)
         for row in con.execute(f'SELECT rowid, * FROM "{table}"').fetchall():
             entity_uuid = _identity(con, table, row[0])
@@ -395,6 +404,8 @@ def _groups(operation: dict) -> set[str]:
 
 def _validate(con: sqlite3.Connection) -> None:
     for table, references in REFERENCES.items():
+        if table == "text_storage" and not _columns(con, table):
+            continue
         for row in con.execute(f'SELECT rowid, * FROM "{table}"').fetchall():
             _identity(con, table, row[0])
             raw = dict(zip(_columns(con, table), tuple(row)[1:], strict=True))
@@ -431,6 +442,8 @@ def _verify_snapshot(con: sqlite3.Connection, history: dict[str, dict]) -> None:
     }
     actual = {}
     for table in REFERENCES:
+        if table == "text_storage" and not _columns(con, table):
+            continue
         columns = _columns(con, table)
         for row in con.execute(f'SELECT rowid, * FROM "{table}"').fetchall():
             values = _portable(con, table, dict(zip(columns, tuple(row)[1:], strict=True)))
@@ -471,9 +484,13 @@ def _apply_state(con: sqlite3.Connection, chosen: dict[tuple[str, str], dict]) -
             if (kind, entity_uuid) in live_entities
         }
         for table in reversed(REFERENCES):
+            if table == "text_storage" and not _columns(con, table):
+                continue
             con.execute(f'DELETE FROM "{table}"')
         con.execute("UPDATE entity_identity SET active=0")
         for table in REFERENCES:
+            if table == "text_storage" and not _columns(con, table):
+                continue
             claimed = {local_id for (kind, _), local_id in mapping.items() if kind == table}
             operations = [op for (kind, _), op in chosen.items() if kind == table and op["after_value"] != "null"]
             for operation in operations:
@@ -544,7 +561,11 @@ def _merge_snapshot(destination: sqlite3.Connection, origin: sqlite3.Connection,
     """Merge open snapshots inside a caller-owned transaction."""
     if _check_format(destination) != _check_format(origin):
         raise MergeError("Campaign identity or baseline differs; upgrade once before copying")
+    if _columns(origin, "text_storage"):
+        ensure_text_storage(destination)
     for table in REFERENCES:
+        if table == "text_storage" and not _columns(origin, table):
+            continue
         if _columns(destination, table) != _columns(origin, table):
             raise MergeError(f"Incompatible schema: {table}")
     local, remote = _history(destination), _history(origin)
@@ -642,6 +663,8 @@ def _empty_fork(destination: sqlite3.Connection, source: Path) -> None:
     replay(True)
     try:
         for table in reversed(REFERENCES):
+            if table == "text_storage" and not _columns(destination, table):
+                continue
             destination.execute(f'DELETE FROM "{table}"')
         for table in ("entity_identity", "change_log", "merge_head"):
             destination.execute(f'DELETE FROM "{table}"')
@@ -702,6 +725,30 @@ def main(args=None, prog=None):
     print(result)
     if result.conflicts:
         parser.exit(1)
+
+
+def ensure_text_storage(con: sqlite3.Connection) -> None:
+    """Add replica compression metadata, including capture on existing ACA 0.8 archives."""
+    if _columns(con, "text_storage"):
+        return
+    con.execute(
+        "CREATE TABLE text_storage (replicaid INT PRIMARY KEY, compression TEXT NOT NULL, lenorig INT NOT NULL)"
+    )
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='merge_meta'").fetchone():
+        return
+    columns = COLUMNS["text_storage"].split()
+    old = ",".join(f'OLD."{c}"' for c in columns)
+    new = ",".join(f'NEW."{c}"' for c in columns)
+    nulls = ",".join("NULL" for _ in columns)
+    for action, args in {
+        "insert": f"NEW.rowid, NEW.rowid, {nulls}, {new}",
+        "update": f"NEW.rowid, OLD.rowid, {old}, {new}",
+        "delete": f"OLD.rowid, OLD.rowid, {old}, {nulls}",
+    }.items():
+        con.execute(
+            f'CREATE TRIGGER "aca_text_storage_{action}" AFTER {action} ON text_storage '
+            f"BEGIN SELECT aca_capture('text_storage', '{action}', {args}); END"
+        )
 
 
 if __name__ == "__main__":

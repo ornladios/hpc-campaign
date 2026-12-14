@@ -257,7 +257,35 @@ The optional options allow listing replicas, entries that have been deleted and 
 
 **9. text**
 
-Add one or more text files to the archive. If requested, text files are stored within the archive. In that case, zlib is used to compress the text file.
+Add one or more text files to the archive. If requested, text files are stored within the archive. In that case, zlib is used to compress ordinary text files.
+
+Files ending in ``.zst``, ``.zstd``, ``.gz``, ``.xz``, ``.bz2``, or ``.lz4`` are registered as ``TEXT`` datasets with per-replica compression metadata.
+They must contain text compressed with zstd, gzip, xz, bzip2, or LZ4 frames respectively. Existing compressed bytes are preserved,
+including when ``--store`` embeds them in the archive. Campaign and CampaignIndex
+readers decompress locally and expose the original text as a byte array; selections
+refer to uncompressed byte offsets. Reading a selection requires decoding the whole
+file. ADIOS2 requires the corresponding codec library: libzstd, zlib, liblzma, libbz2, or liblz4.
+
+Python ingestion requires ``zstandard >= 0.22`` and ``lz4 >= 4``; both are
+installed as hpc-campaign dependencies. They can also be installed explicitly::
+
+    python -m pip install 'zstandard>=0.22' 'lz4>=4'
+
+Gzip, xz, and bzip2 ingestion use Python's standard-library ``gzip``, ``lzma``,
+and ``bz2`` modules. To enable decoding in ADIOS2, install the codec development
+libraries (headers and libraries) before configuring and rebuilding ADIOS2:
+``zstd`` (libzstd), ``xz`` (liblzma), ``bzip2`` (libbz2), and ``lz4`` (liblz4).
+CMake detects these optional libraries automatically. Gzip decoding uses zlib,
+already required with SQLite3 by the Campaign engine. Command-line compressor
+programs are only needed for the optional interoperability tests.
+
+The optional ``text_storage`` table records ``replicaid`` (primary key),
+``compression`` (``none``, ``zstd``, ``gzip``, ``xz``, ``bzip2``, or ``lz4``), and ``lenorig`` (decoded bytes).
+Missing metadata means an uncompressed source. One TEXT dataset can have compressed
+and uncompressed replicas. ``replica.size`` remains the stored source size. The existing ``file.compression``
+flag continues to describe only the embedded blob's zlib wrapper. Existing archives
+without ``text_storage`` retain their ordinary TEXT behavior. Compression metadata
+participates in archive history and fork merges.
 
 .. note::
 
