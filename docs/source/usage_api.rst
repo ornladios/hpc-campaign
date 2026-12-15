@@ -14,6 +14,8 @@ Use ``hpc_campaign.Index`` to build and manage a Campaign Index (``.acx``) over 
 A campaign archive name without the required `.aca` extension will be automatically corrected. Relative paths for archive names are resolved using the `campaignstorepath` defined in `~/.config/hpc-campaign/config.yaml` unless directly specified when creating a Manager object. 
 
 
+For recording how data products are created and used, see :doc:`provenance`.
+
 **Global Usage and Options**
 
 The manager command is invoked using the following general format:
@@ -171,14 +173,17 @@ Each item must name a regular TAR member that Pillow recognizes as an image.
 The member path is also its dataset name in the campaign and must not already
 exist there. The method returns the registered TAR member paths.
 
-**Derived visualizations**
+**Visualizations and optional associations**
 
-Use ``visualization`` when an image or image sequence is derived from variables
-in a data set already in the campaign. The method adds the image data and also
-records explicit metadata that links the visualization back to the source data
-set and variable uses. This is useful in notebooks where a user reads a
-variable, performs analysis, creates figures, and wants to save those figures
-back into the campaign.
+Use ``visualization`` to add an image or image sequence to the campaign.
+Associations are optional: a visualization can be standalone, link campaign
+files without claiming that variables were used, or record variable uses.
+Use ``source_files`` for files that contributed to or provide context for a
+visualization. Each entry can be a dataset name or a mapping with ``dataset``
+and an optional ``role`` (which defaults to ``source``). Use ``variables`` or
+the variable-specific arguments such as ``color_by`` and ``contour_by`` to
+record variables and their source datasets. Text datasets can be associated as
+files; register them with ``manager.text`` first.
 
 File-backed image inputs follow the same storage rule as ``image``: by default
 the campaign records a reference to the image file, and ``store=True`` embeds
@@ -223,6 +228,21 @@ Example usage:
       x_axis="time",
       y_axis="mass",
       replace=True,
+  )
+
+  # Link a context file without associating any variables.
+  manager.visualization(
+      images=readme_illustration,
+      sequence_name="campaign/guide",
+      source_files=[{"dataset": "notes/readme.txt", "role": "context"}],
+      store=True,
+  )
+
+  # A standalone visualization can have no associations.
+  manager.visualization(
+      images=campaign_overview,
+      sequence_name="campaign/overview",
+      store=True,
   )
 
 If ``name`` is a short token, the visualization sequence is stored under

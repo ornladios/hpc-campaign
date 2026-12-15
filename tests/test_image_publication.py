@@ -32,6 +32,24 @@ def test_standalone_publication_is_embedded_and_idempotent(tmp_path):
     manager.close()
 
 
+def test_publication_can_link_a_source_file_without_variable_associations(tmp_path):
+    manager = Manager(str(tmp_path / "campaign.aca"))
+    manager.open(create=True)
+    manager.data(Path(__file__).resolve().parents[1] / "data/onearray.h5", name="output.bp")
+    record = manager.publish_image(
+        png(),
+        publication_id=str(uuid4()),
+        title="File-derived image",
+        source_files=[{"dataset": "output.bp", "role": "source"}],
+    )
+    assert record["associations"] == []
+    assert record["source_files"] == [{"dataset": "output.bp", "role": "source"}]
+    sequence = next(iter(manager.info().visualization_sequences.values()))
+    assert sequence.variables == []
+    assert [(item.dataset_name, item.role) for item in sequence.source_files] == [("output.bp", "source")]
+    manager.close()
+
+
 def test_record_failure_rolls_back_image_and_visualization(tmp_path, monkeypatch):
     manager = Manager(str(tmp_path / "campaign.aca"))
     manager.open(create=True)
@@ -44,6 +62,7 @@ def test_record_failure_rolls_back_image_and_visualization(tmp_path, monkeypatch
         "resolution",
         "visualization_sequence",
         "visualization_variable",
+        "visualization_file",
         "visualization_item",
     ]
     before = {table: [tuple(row) for row in manager.con.execute(f"select * from {table}")] for table in tables}

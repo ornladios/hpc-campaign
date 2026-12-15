@@ -465,6 +465,12 @@ def ensure_visualization_tables(cur: sqlite3.Cursor, con: sqlite3.Connection, co
     )
     sql_execute(
         cur,
+        "create table if not exists visualization_file"
+        + " (visid INT, datasetid INT, role TEXT, "
+        + "PRIMARY KEY (visid, datasetid, role))",
+    )
+    sql_execute(
+        cur,
         "create table if not exists visualization_item"
         + " (visid INT, item_order INT, item_type TEXT, item_uuid TEXT, metadata TEXT, "
         + "PRIMARY KEY (visid, item_order))",
@@ -507,8 +513,8 @@ def _resolve_live_dataset_by_uuid(cur: sqlite3.Cursor, dataset_uuid: str) -> tup
 
 
 def _normalize_visualization_variable_specs(variables, default_source_dataset: str = "") -> list[dict[str, str]]:
-    if not variables:
-        raise ValueError("visualization_sequence requires at least one variable specification")
+    if variables is None:
+        return []
 
     normalized: list[dict[str, str]] = []
     for entry in variables:
@@ -551,8 +557,30 @@ def _normalize_visualization_variable_specs(variables, default_source_dataset: s
             }
         )
 
-    if not normalized:
-        raise ValueError("visualization_sequence requires at least one variable specification")
+    return normalized
+
+
+def _normalize_visualization_file_specs(files) -> list[dict[str, str]]:
+    if files is None:
+        return []
+    if isinstance(files, (str, Path)):
+        files = [files]
+    normalized = []
+    for entry in files:
+        if isinstance(entry, (str, Path)):
+            dataset_name, role = str(entry), "source"
+        elif isinstance(entry, dict):
+            dataset_name = str(entry.get("dataset", entry.get("name", "")) or "").strip()
+            role = str(entry.get("role", "source") or "source").strip()
+        else:
+            raise ValueError(f"Unsupported visualization file specification: {entry!r}")
+        if not dataset_name:
+            raise ValueError("Visualization file specifications require a dataset name")
+        if not role:
+            raise ValueError("Visualization file roles must be non-empty")
+        spec = {"dataset": dataset_name, "role": role}
+        if spec not in normalized:
+            normalized.append(spec)
     return normalized
 
 
@@ -612,6 +640,7 @@ def add_visualization_sequence(  # pylint: disable=too-many-statements
 
     default_source_dataset = str(getattr(args, "source_dataset", "") or "").strip()
     variable_specs = _normalize_visualization_variable_specs(args.variables, default_source_dataset)
+    file_specs = _normalize_visualization_file_specs(getattr(args, "source_files", None))
     item_specs = _normalize_visualization_items(args.items)
     item_types = {str(item_spec["type"]) for item_spec in item_specs}
     if len(item_types) > 1:
@@ -623,6 +652,12 @@ def add_visualization_sequence(  # pylint: disable=too-many-statements
         if dataset_name not in source_dataset_ids:
             dataset_id, _dataset_uuid, _fileformat = _resolve_live_dataset(cur, dataset_name)
             source_dataset_ids[dataset_name] = dataset_id
+    file_dataset_ids: dict[str, int] = {}
+    for file_spec in file_specs:
+        dataset_name = file_spec["dataset"]
+        if dataset_name not in file_dataset_ids:
+            dataset_id, _dataset_uuid, _fileformat = _resolve_live_dataset(cur, dataset_name)
+            file_dataset_ids[dataset_name] = dataset_id
 
     thumbnail_itemuuid = None
     thumbnail_name = str(getattr(args, "thumbnail_name", "") or "").strip()
@@ -689,6 +724,7 @@ def add_visualization_sequence(  # pylint: disable=too-many-statements
             (vis_type, thumbnail_itemuuid, metadata_text, visid),
         )
         sql_execute(cur, "delete from visualization_variable where visid = ?", (visid,))
+        sql_execute(cur, "delete from visualization_file where visid = ?", (visid,))
         sql_execute(cur, "delete from visualization_item where visid = ?", (visid,))
     else:
         cur_vis = sql_execute(
@@ -710,6 +746,13 @@ def add_visualization_sequence(  # pylint: disable=too-many-statements
                 variable_spec["name"],
                 variable_spec["role"],
             ),
+        )
+
+    for file_spec in file_specs:
+        sql_execute(
+            cur,
+            "insert into visualization_file (visid, datasetid, role) values (?, ?, ?)",
+            (visid, file_dataset_ids[file_spec["dataset"]], file_spec["role"]),
         )
 
     for item_order, item_spec in enumerate(resolved_items):

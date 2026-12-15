@@ -8,6 +8,7 @@ HPC Campaign Management
    installation
    usage_cli
    usage_api
+   provenance
    campaign_index
 
 .. toctree::

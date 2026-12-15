@@ -178,6 +178,11 @@ Add or replace a visualization sequence from a JSON manifest. This is the
 recommended CLI path for scalar-field sequences because variables and items are
 structured data.
 
+The ``variables`` field is optional. Use ``source_files`` to link campaign
+datasets without associating variables; each entry is a dataset name or an
+object with a ``dataset`` name and optional ``role`` (default ``source``).
+Both fields may be omitted for a standalone visualization.
+
 Example manifest:
 
 .. code-block:: json
@@ -199,6 +204,17 @@ Example manifest:
     ],
     "metadata": {"colormap": "viridis"},
     "replace": true
+  }
+
+File-only and standalone sequences are also valid:
+
+.. code-block:: json
+
+  {
+    "name": "campaign/guide",
+    "vis_type": "image",
+    "source_files": [{"dataset": "notes/readme.txt", "role": "context"}],
+    "items": [{"type": "IMAGE", "name": "campaign/guide.png"}]
   }
 
 Example usage:

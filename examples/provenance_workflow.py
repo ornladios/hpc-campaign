@@ -73,12 +73,12 @@ def build_example(  # pylint: disable=too-many-locals
 
         # Agents identify responsible software, while Plans identify recipes or
         # configurations. The simulation is a root Activity with no inputs.
-        simulation_software = manager.add_agent("software", "sim", version="example")
+        simulation_software = manager.add_agent("software", "Simulation software", version="example")
         simulation_plan = manager.add_plan(
             "sim input configuration",
             location="inputs/simulation.yaml",
         )
-        # A logical variable is a scientific Entity, not a copy of its payload.
+        # A variable Entity describes data in the registered dataset.
         # Register it first, then record the simulation Activity that generated it.
         pressure = manager.add_variable(
             dataset="simulation-output",
@@ -133,15 +133,9 @@ def build_example(  # pylint: disable=too-many-locals
             agent=analysis_software,
         )
 
-        # The reduced pressure and total pressure are scientific inputs to the
-        # visualization, so the image is derived from both. The Fides model is
-        # context: it guides the activity but is not scientific source data and
-        # therefore must not become a derivation parent.
-        paraview = manager.add_agent("software", "ParaView", version="example")
-        fides = manager.add_plan(
-            "Fides data model",
-            location="visualization/fides.json",
-        )
+        # Visualization uses reduced pressure to create the image. The
+        # quantity-of-interest result remains a separate product in the graph.
+        visualization_software = manager.add_agent("software", "Visualization software", version="example")
         image_path = payload_dir / "pressure.png"
         Image.new("RGB", (16, 16), color="navy").save(image_path)
         manager.image(image_path, name="pressure-image", store=True)
@@ -149,14 +143,10 @@ def build_example(  # pylint: disable=too-many-locals
         manager.add_activity(
             "visualization",
             name="visualization",
-            inputs={
-                "color_by": reduced_pressure,
-                "annotation": total_pressure,
-            },
-            context={"data_model": fides},
+            inputs={"color_by": reduced_pressure},
             outputs={"image": image},
             metadata={"representation": "isosurface"},
-            agent=paraview,
+            agent=visualization_software,
         )
 
         # Provenance calls above update the canonical document inside the ACA.

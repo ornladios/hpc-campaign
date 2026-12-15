@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
-from prov.model import PROV, ProvActivity, ProvDerivation, ProvEntity, ProvGeneration, ProvUsage
+from prov.model import PROV, ProvActivity, ProvDerivation, ProvEntity, ProvGeneration
 
 from examples.provenance_hello_world import build_example as build_hello_world
 from examples.provenance_hello_world import describe_ancestry
@@ -128,27 +128,15 @@ def test_end_to_end_example_builds_a_reopenable_scientific_graph(tmp_path: Path,
         (reduced_pressure, pressure),
         (total_pressure, reduced_pressure),
         (image, reduced_pressure),
-        (image, total_pressure),
     }
-    # The Fides configuration is recorded as context, but cannot appear among
-    # the causal ancestors displayed for the image.
-    context = next(
-        record.identifier
-        for record in document.get_records(ProvEntity)
-        if record.get_attribute(PROV["label"]) == {"Fides data model"}
-    )
-    assert any(record.args[:2] == (activities["visualization"], context) for record in document.get_records(ProvUsage))
     before = document.serialize(format="json")
     expected = (
         "pressure-image\n"
         "  produced by visualization\n"
-        "    derived from qoi-products.total_pressure\n"
-        "      produced by quantity_of_interest\n"
-        "        derived from reduced-products.P_reduced\n"
-        "          produced by reduction\n"
-        "            derived from simulation-output.P\n"
-        "              produced by simulation\n"
-        "    derived from reduced-products.P_reduced (already shown)"
+        "    derived from reduced-products.P_reduced\n"
+        "      produced by reduction\n"
+        "        derived from simulation-output.P\n"
+        "          produced by simulation"
     )
     assert describe_ancestry(document, image) == expected
     assert document.serialize(format="json") == before
