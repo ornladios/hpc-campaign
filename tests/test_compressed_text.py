@@ -3,7 +3,9 @@
 import bz2
 import gzip
 import lzma
+import os
 import shutil
+import sqlite3
 import subprocess
 
 import adios2
@@ -15,39 +17,102 @@ from hpc_campaign.index import Index
 from hpc_campaign.manager import Manager
 
 
-@pytest.mark.parametrize(
-    "suffix,encode",
-    [
-        ("zst", lambda b: zstandard.ZstdCompressor(write_content_size=False).compress(b)),
-        ("gz", gzip.compress),
-        ("xz", lzma.compress),
-        ("bz2", bz2.compress),
-        ("lz4", lz4.frame.compress),
-    ],
+@pytest.fixture(scope="module")
+def compressed_text_reader_supported(tmp_path_factory):
+    """Recognize legacy ADIOS2 wheels without masking decoding failures."""
+    root = tmp_path_factory.mktemp("compressed-reader-probe")
+    payload = b"compressed TEXT reader capability probe\n" * 10
+    encoded = gzip.compress(payload)
+    source = root / "probe.gz"
+    source.write_bytes(encoded)
+    archive = root / "probe.aca"
+    manager = Manager(str(archive), campaign_store=str(root))
+    try:
+        manager.text(str(source), name="probe", store=True)
+    finally:
+        manager.close()
+    io = adios2.Adios().declare_io("compressed-text-probe")
+    io.set_engine("Campaign")
+    io.set_parameters({"CachePath": str(root / "cache")})
+    with adios2.FileReader(io, str(archive)) as reader:
+        shape = reader.inquire_variable("probe").shape()
+        decoded = reader.read("probe").tobytes()
+    if shape == [len(encoded)] and decoded == encoded:
+        if os.environ.get("HPC_CAMPAIGN_REQUIRE_COMPRESSED_TEXT") == "1":
+            pytest.fail("Loaded ADIOS2 lacks compressed TEXT reading; load the updated ADIOS2 build")
+        return False
+    assert shape == [len(payload)]
+    assert decoded == payload
+    return True
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(("zst", lambda b: zstandard.ZstdCompressor(write_content_size=False).compress(b)), id="zstd"),
+        pytest.param(("gz", gzip.compress), id="gzip"),
+        pytest.param(("xz", lzma.compress), id="xz"),
+        pytest.param(("bz2", bz2.compress), id="bzip2"),
+        pytest.param(("lz4", lz4.frame.compress), id="lz4"),
+    ]
 )
-@pytest.mark.parametrize("concatenated", [False, True])
-@pytest.mark.parametrize("store", [False, True])
-@pytest.mark.parametrize("payload", [b"", b"C1=CC=CC=C1\n" * 100, bytes(range(256))])
-def test_compressed_text(tmp_path, monkeypatch, store, payload, suffix, encode, concatenated):
+def text_codec(request):
+    return request.param
+
+
+@pytest.fixture(params=[b"", b"C1=CC=CC=C1\n" * 100, bytes(range(256))], ids=["empty", "smiles", "all-bytes"])
+def text_payload(request):
+    return request.param
+
+
+@pytest.fixture(params=[False, True], ids=["local", "embedded"])
+def store(request):
+    return request.param
+
+
+@pytest.fixture(params=[False, True], ids=["single", "concatenated"])
+def concatenated(request):
+    return request.param
+
+
+@pytest.fixture
+def compressed_archive(tmp_path, monkeypatch, store, text_payload, text_codec, concatenated):
     monkeypatch.chdir(tmp_path)
+    suffix, encode = text_codec
+    payload = text_payload
     source = tmp_path / ("smiles.txt." + suffix)
-    # Omit frame content size: metadata must be computed by decoding the stream.
     encoded = (
         encode(payload[: len(payload) // 2]) + encode(payload[len(payload) // 2 :]) if concatenated else encode(payload)
     )
     source.write_bytes(encoded)
     archive = tmp_path / "text.aca"
     manager = Manager(str(archive), campaign_store=str(tmp_path))
-    manager.text(str(source), name="smiles", store=store)
-    assert manager.con.execute("SELECT fileformat FROM dataset").fetchone()[0] == "TEXT"
-    assert tuple(manager.con.execute("SELECT compression, lenorig FROM text_storage").fetchone()) == (
-        {"zst": "zstd", "gz": "gzip", "xz": "xz", "bz2": "bzip2", "lz4": "lz4"}[suffix],
-        len(payload),
-    )
+    try:
+        manager.text(str(source), name="smiles", store=store)
+    finally:
+        manager.close()
     if store:
-        assert bytes(manager.con.execute("SELECT data FROM file").fetchone()[0]) == encoded
         source.unlink()
-    manager.close()
+    codec = {"zst": "zstd", "gz": "gzip", "xz": "xz", "bz2": "bzip2", "lz4": "lz4"}[suffix]
+    return archive, payload, encoded, codec, store
+
+
+def test_compressed_text_storage(compressed_archive):
+    archive, payload, encoded, codec, embedded = compressed_archive
+    with sqlite3.connect(archive) as connection:
+        assert connection.execute("SELECT fileformat FROM dataset").fetchone()[0] == "TEXT"
+        assert connection.execute("SELECT compression, lenorig FROM text_storage").fetchone() == (codec, len(payload))
+        if embedded:
+            row = connection.execute("SELECT compression, data FROM file").fetchone()
+            assert row[0] == 0
+            assert bytes(row[1]) == encoded
+        else:
+            assert connection.execute("SELECT count(*) FROM file").fetchone()[0] == 0
+
+
+def test_compressed_text(compressed_text_reader_supported, compressed_archive, tmp_path):
+    if not compressed_text_reader_supported:
+        pytest.skip("Loaded ADIOS2 lacks compressed TEXT reading; use the updated ADIOS2 build")
+    archive, payload, _encoded, _codec, _embedded = compressed_archive
 
     def verify(path, engine, name):
         io = adios2.Adios().declare_io(engine)
@@ -164,7 +229,11 @@ def test_plain_text_keeps_zlib_blob_storage(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("preferred", ["plain.txt", "compressed.gz"])
-def test_text_dataset_mixes_compressed_and_plain_replicas(tmp_path, monkeypatch, preferred):
+def test_text_dataset_mixes_compressed_and_plain_replicas(
+    tmp_path, monkeypatch, preferred, compressed_text_reader_supported
+):
+    if preferred == "compressed.gz" and not compressed_text_reader_supported:
+        pytest.skip("Loaded ADIOS2 lacks compressed TEXT reading; use the updated ADIOS2 build")
     monkeypatch.chdir(tmp_path)
     payload = b"C1=CC=CC=C1\n" * 100
     (tmp_path / "plain.txt").write_bytes(payload)
