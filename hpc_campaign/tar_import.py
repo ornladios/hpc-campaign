@@ -22,13 +22,16 @@ def _members(archive: tarfile.TarFile, index: str | Path | None) -> tuple[list[t
     embedded: set[str] = set()
     if index is None:
         return list(archive), embedded
+    archive_source = archive.fileobj
+    if archive_source is None:
+        raise ValueError("Cannot read a TAR index from a closed archive")
     members = []
     with open(index, encoding="utf8", newline="") as source:
         for row in csv.reader(source):
             if len(row) not in (5, 6) or (len(row) == 6 and row[5].strip() not in ("", "embed")):
                 raise ValueError(f"Invalid TAR index row: {row!r}")
             # Read the real header to preserve timestamps and validate offsets.
-            archive.fileobj.seek(int(row[1]))
+            archive_source.seek(int(row[1]))
             member = tarfile.TarInfo.fromtarfile(archive)
             if (member.name, member.offset_data, member.size) != (row[4], int(row[2]), int(row[3])):
                 raise ValueError(f"TAR index does not match archive: {row[4]}")
