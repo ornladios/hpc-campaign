@@ -119,8 +119,9 @@ def _check_schema(con: sqlite3.Connection) -> None:
         "merge_head",
     }
     tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if any(table not in allowed and not table.startswith("sqlite_") for table in tables):
-        raise MergeError("Unsupported application tables")
+    unsupported = sorted(table for table in tables if table not in allowed and not table.startswith("sqlite_"))
+    if unsupported:
+        raise MergeError(f"Unsupported application tables: {', '.join(unsupported)}")
 
 
 def _identity(con: sqlite3.Connection, table: str, rowid: int, *, retired: bool = False) -> str:

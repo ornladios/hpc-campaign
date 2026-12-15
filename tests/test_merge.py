@@ -14,7 +14,7 @@ from PIL import Image
 from prov.model import Namespace, ProvDocument
 
 from hpc_campaign.manager import Manager
-from hpc_campaign.merge import MergeError, _history, _state, initialize_connection
+from hpc_campaign.merge import MergeError, _check_schema, _history, _state, initialize_connection
 from hpc_campaign.prov_store import canonical_prov_json
 
 
@@ -22,6 +22,29 @@ def archive(tmp_path, name="a.aca"):
     manager = Manager(archive=name, campaign_store=str(tmp_path))
     manager.open(create=True)
     return manager
+
+
+def test_cli_creates_archive_with_history(tmp_path):
+    from hpc_campaign.manager import main
+
+    source = tmp_path / "note.txt"
+    source.write_text("CI archive creation regression")
+    main(args=["--campaign_store", str(tmp_path), "--hostname", "CI", "new.aca", "text", str(source)])
+    with sqlite3.connect(tmp_path / "new.aca") as con:
+        _check_schema(con)
+        assert con.execute("SELECT COUNT(*) FROM merge_meta").fetchone()[0] == 1
+        assert con.execute("SELECT COUNT(*) FROM dataset").fetchone()[0] == 1
+
+
+def test_schema_error_names_unexpected_tables(tmp_path):
+    manager = archive(tmp_path)
+    try:
+        manager.con.execute("CREATE TABLE unexpected_z (value TEXT)")
+        manager.con.execute("CREATE TABLE unexpected_a (value TEXT)")
+        with pytest.raises(MergeError, match="Unsupported application tables: unexpected_a, unexpected_z"):
+            _check_schema(manager.con)
+    finally:
+        manager.close()
 
 
 def fork(manager, tmp_path, name="b.aca"):
