@@ -27,6 +27,7 @@ from .hdf5_reader import iter_attributes, iter_variables, open_embedded_hdf5
 from .info import InfoResult
 from .ls import ls
 from .manager import Manager
+from .text_compression import read_text_replica
 from .types import ADIOS_AvailableVariables, DatasetsVariables, DatasetType, VariableType, python_type_to_variable_type
 from .utils import (
     CURRENT_TIME,
@@ -543,8 +544,9 @@ class Index:
                     if self.args.verbose > 1:
                         print(f"      Process variable {dataset_name}  /  {var_name}")
                     if dataset_name.endswith(".json") and not var_name:
-                        content = f.read(f"{dataset_name}")
-                        json_attributes = json.loads("".join(chr(code) for code in content))
+                        decoded = read_text_replica(archive_path, dsid)
+                        content = decoded if decoded is not None else f.read(dataset_name).tobytes()
+                        json_attributes = json.loads(content)
                         for atr in json_attributes:
                             avalue = json_attributes[atr]
                             alen, atype = python_type_to_variable_type(avalue)
@@ -591,7 +593,7 @@ class Index:
                         print(f"      Process attribute {dsdict[dsid][1]}  /  {attr_name}")
                     content = f.read_attribute(f"{dsdict[dsid][1]}/{attr_name}")
                     if attr_name.endswith(".json"):
-                        json_attributes = json.loads("".join(chr(code) for code in content))
+                        json_attributes = json.loads(content.tobytes())
                         for atr in json_attributes:
                             avalue = json_attributes[atr]
                             alen, atype = python_type_to_variable_type(avalue)

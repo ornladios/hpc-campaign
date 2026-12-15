@@ -37,7 +37,7 @@ from .hdf5_metadata import copy_hdf5_file_without_data, is_hdf5_dataset
 from .merge import ensure_text_storage
 from .prov_store import create_provenance_tables
 from .taridx import TARTYPES
-from .text_compression import inspect_text_storage
+from .text_compression import inspect_text_storage, text_dataset_name
 from .utils import (
     CURRENT_TIME,
     get_folder_size,
@@ -894,6 +894,8 @@ def process_text_files(
         filesize = statres.st_size
         unique_id = uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + entry).hex
         compression, length = inspect_text_storage(entry)
+        if args.name is None and compression != "none":
+            dataset = text_dataset_name(dataset)
         ds_id = add_dataset_to_archive(dataset, cur, unique_id, "TEXT", ct)
         replica_name = relpath(entry, location) if Path(entry).is_absolute() else entry
         rep_id = add_replica_to_archive(host_id, dir_id, 0, key_id, replica_name, cur, ds_id, ct, filesize, indent="  ")

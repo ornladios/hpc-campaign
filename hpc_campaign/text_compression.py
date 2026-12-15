@@ -3,17 +3,127 @@
 import bz2
 import gzip
 import lzma
+import sqlite3
+import zlib
+from contextlib import closing
+from io import BytesIO
 from pathlib import Path
+from socket import getfqdn, gethostname
 from typing import Any
 
 import lz4.frame  # type: ignore[import-untyped]
 import zstandard
 
+from .config import Config
+
+TEXT_COMPRESSION_SUFFIXES = {
+    ".zst": "zstd",
+    ".zstd": "zstd",
+    ".gz": "gzip",
+    ".xz": "xz",
+    ".bz2": "bzip2",
+    ".lz4": "lz4",
+}
+BINARY_CONTAINER_SUFFIXES = {
+    ".tar",
+    ".cpio",
+    ".ar",
+    ".zip",
+    ".7z",
+    ".rar",
+    ".iso",
+    ".img",
+    ".squashfs",
+    ".h5",
+    ".hdf5",
+    ".hdf",
+    ".nc",
+    ".netcdf",
+    ".bp",
+    ".npy",
+    ".npz",
+    ".parquet",
+    ".arrow",
+    ".feather",
+    ".fits",
+    ".fit",
+    ".root",
+}
+
+
+def read_text_replica(archive: str, dsid: int) -> bytes | None:
+    """Decode a live embedded or local TEXT replica; defer remote reads to ADIOS."""
+    local_hosts = {getfqdn(), gethostname(), getfqdn().split(".")[0], Config().host_name}
+    local_hosts.discard("")
+    with closing(sqlite3.connect(Path(archive).resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        has_storage = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='text_storage'"
+        ).fetchone()
+        for replica_id, keyid, wrapped, data, archive_id, name, directory, host, longhost in connection.execute(
+            "SELECT r.rowid, r.keyid, f.compression, f.data, r.archiveid, r.name, "
+            "dir.name, h.hostname, h.longhostname FROM replica r "
+            "JOIN dataset d ON d.rowid=r.datasetid "
+            "JOIN directory dir ON dir.rowid=r.dirid JOIN host h ON h.rowid=r.hostid "
+            "LEFT JOIN repfiles rf ON rf.replicaid=r.rowid LEFT JOIN file f ON f.fileid=rf.fileid "
+            "WHERE d.rowid=? AND d.fileformat='TEXT' AND d.deltime=0 AND r.deltime=0 "
+            "ORDER BY (f.data IS NOT NULL) DESC, r.rowid DESC, f.fileid DESC",
+            (dsid,),
+        ).fetchall():
+            if data is None:
+                if archive_id or not local_hosts.intersection((host, longhost)):
+                    continue
+                try:
+                    data = (Path(directory) / name).read_bytes()
+                except (FileNotFoundError, PermissionError):
+                    continue
+            if keyid and int(keyid) > 0:
+                raise ValueError(f"Cannot index encrypted TEXT dataset {dsid} in {archive}")
+            storage = (
+                connection.execute("SELECT compression FROM text_storage WHERE replicaid=?", (replica_id,)).fetchone()
+                if has_storage
+                else None
+            )
+            return decode_text(zlib.decompress(data) if wrapped else bytes(data), storage[0] if storage else "none")
+    return None
+
+
+def decode_text(payload: bytes, codec: str) -> bytes:
+    """Decode source compression independently of the embedded blob wrapper."""
+    if codec == "none":
+        return payload
+    reader: Any
+    with BytesIO(payload) as source:
+        if codec == "zstd":
+            reader = zstandard.ZstdDecompressor().stream_reader(source, read_across_frames=True)
+        elif codec == "gzip":
+            reader = gzip.GzipFile(fileobj=source)
+        elif codec == "xz":
+            reader = lzma.LZMAFile(source)
+        elif codec == "bzip2":
+            reader = bz2.BZ2File(source)
+        elif codec == "lz4":
+            reader = lz4.frame.open(source, "rb")
+        else:
+            raise ValueError(f"Unsupported TEXT compression: {codec}")
+        with reader:
+            return reader.read()
+
+
+def text_dataset_name(filename: str) -> str:
+    """Omit text compression suffixes but preserve binary container filenames."""
+    suffix = Path(filename).suffix
+    if suffix.lower() not in TEXT_COMPRESSION_SUFFIXES:
+        return filename
+    uncompressed = filename[: -len(suffix)]
+    if Path(uncompressed).suffix.lower() in BINARY_CONTAINER_SUFFIXES:
+        return filename
+    return uncompressed
+
 
 def inspect_text_storage(filename: str) -> tuple[str, int]:
     """Validate a compressed stream and count decoded bytes without retaining them."""
     suffix = Path(filename).suffix.lower()
-    codec = {".zst": "zstd", ".zstd": "zstd", ".gz": "gzip", ".xz": "xz", ".bz2": "bzip2", ".lz4": "lz4"}.get(suffix)
+    codec = TEXT_COMPRESSION_SUFFIXES.get(suffix)
     if codec is None:
         return "none", Path(filename).stat().st_size
     decoded: Any

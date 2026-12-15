@@ -80,6 +80,7 @@ def mock_json_archive(monkeypatch, dataset_name, file_format):
     manager = MagicMock()
     manager.return_value.info.return_value = info
     monkeypatch.setattr("hpc_campaign.index.Manager", manager)
+    monkeypatch.setattr("hpc_campaign.index.read_text_replica", lambda _archive, _dsid: None)
 
     reader = MagicMock()
     reader.available_variables.return_value = {}

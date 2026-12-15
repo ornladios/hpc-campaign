@@ -260,6 +260,13 @@ The optional options allow listing replicas, entries that have been deleted and 
 Add one or more text files to the archive. If requested, text files are stored within the archive. In that case, zlib is used to compress ordinary text files.
 
 Files ending in ``.zst``, ``.zstd``, ``.gz``, ``.xz``, ``.bz2``, or ``.lz4`` are registered as ``TEXT`` datasets with per-replica compression metadata.
+The default dataset name omits the compression suffix, while replica filenames keep it.
+For example, ``smiles.txt``, ``smiles.txt.xz``, and ``smiles.txt.zst`` become three replicas of ``smiles.txt``.
+An explicitly supplied dataset name is used unchanged.
+Compressed binary container names keep their compression suffix, including TAR,
+CPIO, ar, ZIP, 7z, RAR, disk images (ISO, IMG, SquashFS), HDF5, NetCDF, ADIOS BP,
+NumPy, Parquet, Arrow, Feather, FITS, and ROOT files (for example, ``x.tar.gz``
+and ``x.h5.zst``). Suffix matching is case insensitive.
 They must contain text compressed with zstd, gzip, xz, bzip2, or LZ4 frames respectively. Existing compressed bytes are preserved,
 including when ``--store`` embeds them in the archive. Campaign and CampaignIndex
 readers decompress locally and expose the original text as a byte array; selections
