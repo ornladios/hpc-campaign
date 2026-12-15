@@ -430,20 +430,26 @@ class Index:
         )
 
     def _organize_by_dataset(self, entries: ADIOS_AvailableVariables, info: InfoResult) -> DatasetsVariables:
+        """Group paths with O(dataset count) storage and at most path-depth hash probes per entry."""
         d: DatasetsVariables = {}
         # Prefer the most specific dataset and match a complete path component.
         # For example, dataset "input" must not capture "input_dir/file".
-        datasets = sorted(_logical_datasets(info).items(), key=lambda item: len(item[1][0]), reverse=True)
+        # Store names once instead of scanning every dataset for every entry.
+        # First occurrence wins for duplicate logical names, as in the stable sort.
+        datasets: dict[str, int] = {}
+        for ds_id, (name, _) in _logical_datasets(info).items():
+            datasets.setdefault(name, ds_id)
         for ename, edict in entries.items():
-            for ds_id, (name, _) in datasets:
-                if ename == name or ename.startswith(name + "/"):
-                    dsid = ds_id
-                    entryname = ename[len(name) + 1 :]
-                    break
-            else:
-                raise RuntimeError(
-                    f"Variable/attribute path {ename} has no matching dataset name. This should not happen"
-                )
+            name = ename
+            while name not in datasets:
+                separator = name.rfind("/")
+                if separator < 0:
+                    raise RuntimeError(
+                        f"Variable/attribute path {ename} has no matching dataset name. This should not happen"
+                    )
+                name = name[:separator]
+            dsid = datasets[name]
+            entryname = ename[len(name) + 1 :]
             if self.args.verbose > 1:
                 print(f"        add {entryname} : to d{dsid}")
             d.setdefault(dsid, {}).update({entryname: edict})

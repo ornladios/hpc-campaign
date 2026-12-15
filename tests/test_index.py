@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from hpc_campaign.index import Index
-from hpc_campaign.info import ArchiveInfo, DatasetInfo, InfoResult
+from hpc_campaign.info import ArchiveInfo, DatasetInfo, InfoResult, TimeSeriesInfo
 from hpc_campaign.types import VariableType
 
 
@@ -190,6 +190,44 @@ def test_dataset_grouping_rejects_unmatched_entry_after_match(campaign_index):
     )
     with pytest.raises(RuntimeError, match="unrelated/attribute has no matching dataset"):
         campaign_index._organize_by_dataset({"input/attribute": {}, "unrelated/attribute": {}}, info)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_dataset_grouping_uses_longest_component_prefix(campaign_index, reverse):
+    names = ["input", "input/nested", "input_dir/file", "input/nested/deeper", "/absolute/μ", "a/", ""]
+    datasets = {i: DatasetInfo(str(i), name, 0, 0, "TEXT") for i, name in enumerate(names, 1)}
+    if reverse:
+        datasets = dict(reversed(list(datasets.items())))
+    info = InfoResult(archive=ArchiveInfo("ACA", "Paths", "0.7", 0), datasets=datasets)
+    expected = {
+        1: {"": {}, "value": {}, "nest/value": {}},
+        2: {"": {}, "value/x": {}},
+        3: {"attribute": {}},
+        4: {"value": {}},
+        5: {"value": {}},
+        6: {"value": {}},
+        7: {"": {}, "other": {}},
+    }
+    entries = {}
+    for dsid, members in expected.items():
+        name = info.datasets[dsid].name
+        for relative, metadata in members.items():
+            entries[name + "/" + relative if relative else name] = metadata
+    assert campaign_index._organize_by_dataset(entries, info) == expected
+
+
+def test_dataset_grouping_retains_series_ids_and_duplicate_precedence(campaign_index):
+    dataset = DatasetInfo("member", "run/step", 0, 0, "ADIOS")
+    info = InfoResult(
+        archive=ArchiveInfo("ACA", "Series", "0.7", 0),
+        datasets={1: dataset},
+        time_series={2: TimeSeriesInfo("run", {1: dataset}), 3: TimeSeriesInfo("run/step", {1: dataset})},
+    )
+    entries = {"run/temperature": {"Type": "double"}, "run/step/temperature": {"Type": "double"}}
+    assert campaign_index._organize_by_dataset(entries, info) == {
+        -2: {"temperature": {"Type": "double"}},
+        1: {"temperature": {"Type": "double"}},
+    }
 
 
 def test_index_json_as_variable(monkeypatch, campaign_index, json_input):
