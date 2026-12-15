@@ -14,6 +14,8 @@ Use ``hpc_campaign.Index`` to build and manage a Campaign Index (``.acx``) over 
 A campaign archive name without the required `.aca` extension will be automatically corrected. Relative paths for archive names are resolved using the `campaignstorepath` defined in `~/.config/hpc-campaign/config.yaml` unless directly specified when creating a Manager object. 
 
 
+For recording how data products are created and used, see :doc:`provenance`.
+
 **Global Usage and Options**
 
 The manager command is invoked using the following general format:
