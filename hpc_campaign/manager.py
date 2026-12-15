@@ -216,6 +216,24 @@ class Manager:  # pylint: disable=too-many-public-methods
             self.open(create=True, truncate=False)
         update(cmd_args, self.cur, self.con)
 
+    def tar(
+        self,
+        file: str | Path,
+        index: str | Path | None = None,
+        *,
+        include_patterns: list[str] | None = None,
+        exclude_patterns: list[str] | None = None,
+        host: str | None = None,
+        directory: str | None = None,
+        protocol: str = "fs",
+    ):
+        """Add TAR members as replicas; optional index rows may end with ``embed``."""
+        from .tar_import import import_tar  # pylint: disable=import-outside-toplevel
+
+        if not self.connected:
+            self.open(create=True, truncate=False)
+        import_tar(self, file, index, include_patterns, exclude_patterns, host, directory, protocol)
+
     def text(self, files: list[str | Path] | str | Path, name: str | None = None, store: bool = False):
         file_list = self.normalize_files(files)
         if name is not None and len(file_list) > 1:
@@ -1723,6 +1741,16 @@ def main(args=None, prog=None):
             manager.text(parser.args.files, parser.args.name, parser.args.store)
         elif parser.args.command == "schema":
             manager.set_schema(parser.args.schema_file)
+        elif parser.args.command == "tar":
+            manager.tar(
+                parser.args.file,
+                parser.args.index,
+                include_patterns=parser.args.include_patterns,
+                exclude_patterns=parser.args.exclude_patterns,
+                host=parser.args.host,
+                directory=parser.args.directory,
+                protocol=parser.args.protocol,
+            )
         elif parser.args.command == "image":
             manager.image(parser.args.file, parser.args.name, parser.args.store, parser.args.thumbnail)
         elif parser.args.command == "scalar-field":

@@ -1728,9 +1728,9 @@ def archive_idx(
             break
 
         # print(f"{line_number}: {row}")
-        if len(row) != 5:
+        if len(row) not in (5, 6):
             print(
-                f"{indent}  Warning: Line {line_number} in {args.tarfileidx} does not have 5 elements. "
+                f"{indent}  Warning: Line {line_number} in {args.tarfileidx} does not have 5 or 6 elements. "
                 f"Found {len(row)}. Skip."
             )
             continue

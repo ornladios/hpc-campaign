@@ -70,10 +70,15 @@ def read_text_replica(archive: str, dsid: int) -> bytes | None:
             (dsid,),
         ).fetchall():
             if data is None:
-                if archive_id or not local_hosts.intersection((host, longhost)):
+                if not local_hosts.intersection((host, longhost)):
                     continue
                 try:
-                    data = (Path(directory) / name).read_bytes()
+                    if archive_id:
+                        data = _read_tar_text(connection, archive_id, replica_id, directory)
+                        if data is None:
+                            continue
+                    else:
+                        data = (Path(directory) / name).read_bytes()
                 except (FileNotFoundError, PermissionError):
                     continue
             if keyid and int(keyid) > 0:
@@ -85,6 +90,25 @@ def read_text_replica(archive: str, dsid: int) -> bytes | None:
             )
             return decode_text(zlib.decompress(data) if wrapped else bytes(data), storage[0] if storage else "none")
     return None
+
+
+def _read_tar_text(connection: sqlite3.Connection, archive_id: int, replica_id: int, directory: str) -> bytes | None:
+    """Read the exact stored bytes of a local TAR text replica."""
+    entry = connection.execute(
+        "SELECT a.tarname, i.offset_data, i.size FROM archive a "
+        "JOIN archiveidx i ON i.archiveid=a.rowid "
+        "WHERE a.rowid=? AND i.replicaid=? AND i.filename=''",
+        (archive_id, replica_id),
+    ).fetchone()
+    if entry is None or not entry[0]:
+        return None
+    tarname, offset, size = entry
+    with (Path(directory) / tarname).open("rb") as source:
+        source.seek(offset)
+        data = source.read(size)
+    if len(data) != size:
+        raise EOFError(f"Incomplete TAR text replica {replica_id} in {tarname}")
+    return data
 
 
 def decode_text(payload: bytes, codec: str) -> bytes:

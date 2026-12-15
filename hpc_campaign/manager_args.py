@@ -9,6 +9,7 @@ __accepted_commands__ = [
     "info",
     "data",
     "text",
+    "tar",
     "schema",
     "image",
     "video",
@@ -176,6 +177,18 @@ file:     [encryption key]  size  date  [cheksum]  filename
         parser_info.add_argument("-d", "--show-deleted", help="Show deleted entries", action="store_true")
         parser_info.add_argument("-c", "--show-checksum", help="Show checksums of files", action="store_true")
         parsers["info"] = parser_info
+
+        parser_tar = argparse.ArgumentParser(prog=f"{prog} <archive> tar")
+        parser_tar.add_argument("file", help="Uncompressed TAR file")
+        parser_tar.add_argument("index", nargs="?", help="Optional TAR index (only listed members are added)")
+        parser_tar.add_argument("--include-patterns", nargs="+", help="Regular expressions matching member paths")
+        parser_tar.add_argument("--exclude-patterns", nargs="+", help="Regular expressions matching member paths")
+        parser_tar.add_argument("--host", help="Host of the final TAR location")
+        parser_tar.add_argument("--directory", help="Directory of the final TAR location")
+        parser_tar.add_argument(
+            "--protocol", default="fs", choices=["fs", "https", "http", "ftp", "s3", "kronos", "hpss"]
+        )
+        parsers["tar"] = parser_tar
 
         # parser for the "data" command
         parser_data = argparse.ArgumentParser(
@@ -469,6 +482,9 @@ One may need to run upgrade several times to reach the newest format.
             del args.list_replicas
             del args.list_files
             del args.images
+        elif command == "tar":
+            for field in ("file", "index", "include_patterns", "exclude_patterns", "host", "directory", "protocol"):
+                delattr(args, field)
         elif command == "delete":
             del args.name
             del args.uuid

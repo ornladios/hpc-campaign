@@ -1,0 +1,110 @@
+"""Direct TAR ingestion and destination metadata."""
+
+import io
+import re
+import tarfile
+
+import pytest
+from PIL import Image
+
+from hpc_campaign.manager import Manager
+from hpc_campaign.taridx import create_tar_index
+
+
+def test_tar_import(tmp_path):
+    tar = tmp_path / "objects.tar"
+    image = io.BytesIO()
+    Image.new("RGB", (3, 4)).save(image, format="PNG")
+    with tarfile.open(tar, "w") as archive:
+        for name, data in [("a.txt", b"hello"), ("b.txt", b"skip"), ("plot.png", image.getvalue())]:
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    index = tmp_path / "objects.idx"
+    create_tar_index(str(tar), str(index))
+    index.write_text(index.read_text().replace('"a.txt"', '"a.txt",embed'))
+    manager = Manager(str(tmp_path / "test.aca"), campaign_store=str(tmp_path))
+    try:
+        manager.text(tar.parent / "objects.idx", name="a.txt")
+        manager.tar(tar, index, exclude_patterns=[r"b\.txt"], host="storage", directory="/collection", protocol="https")
+        assert manager.cur.execute("SELECT count(*) FROM dataset").fetchone()[0] == 2
+        assert manager.cur.execute("SELECT count(*) FROM archiveidx").fetchone()[0] == 2
+        assert manager.cur.execute("SELECT count(*) FROM replica WHERE archiveid>0").fetchone()[0] == 2
+        assert manager.cur.execute("SELECT count(*) FROM repfiles").fetchone()[0] == 1
+        assert tuple(manager.cur.execute("SELECT system, tarname FROM archive").fetchone()) == ("https", "objects.tar")
+        assert manager.cur.execute("SELECT name FROM directory WHERE name='/collection'").fetchone()
+        manager.tar(tar, index, exclude_patterns=[r"b\.txt"], host="storage", directory="/collection", protocol="https")
+        assert manager.cur.execute("SELECT count(*) FROM archiveidx").fetchone()[0] == 2
+        with pytest.raises(re.error):
+            manager.tar(tar, include_patterns=["["])
+    finally:
+        manager.close()
+
+
+def test_tar_data(tmp_path):
+    import adios2  # pylint: disable=import-outside-toplevel
+    import h5py  # pylint: disable=import-outside-toplevel
+    import numpy as np  # pylint: disable=import-outside-toplevel
+
+    bp = tmp_path / "run.bp"
+    with adios2.Stream(str(bp), "w") as stream:
+        stream.write("temperature", np.arange(4))
+    hdf = tmp_path / "run.h5"
+    with h5py.File(hdf, "w") as output:
+        output["temperature"] = np.arange(4)
+    tar = tmp_path / "data.tar"
+    with tarfile.open(tar, "w") as archive:
+        archive.add(bp, arcname="run.bp")
+        archive.add(hdf, arcname="run.h5")
+    manager = Manager(str(tmp_path / "data.aca"), campaign_store=str(tmp_path))
+    try:
+        manager.tar(tar)
+        assert {tuple(row) for row in manager.cur.execute("SELECT name, fileformat FROM dataset")} == {
+            ("run.bp", "ADIOS"),
+            ("run.h5", "HDF5"),
+        }
+        assert manager.cur.execute("SELECT count(*) FROM replica WHERE archiveid>0").fetchone()[0] == 2
+        assert manager.cur.execute("SELECT count(*) FROM archiveidx").fetchone()[0] > 2
+    finally:
+        manager.close()
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+@pytest.mark.parametrize("compressed", [False, True])
+def test_index_tar_json(tmp_path, embedded, compressed):
+    import json  # pylint: disable=import-outside-toplevel
+
+    import zstandard  # pylint: disable=import-outside-toplevel
+
+    from hpc_campaign.index import Index  # pylint: disable=import-outside-toplevel
+    from hpc_campaign.text_compression import read_text_replica  # pylint: disable=import-outside-toplevel
+
+    payload = json.dumps({"name": "molecule", "mass": 42.5}).encode()
+    name = "molecule/properties.json" + (".zst" if compressed else "")
+    data = zstandard.ZstdCompressor().compress(payload) if compressed else payload
+    tar = tmp_path / "json.tar"
+    with tarfile.open(tar, "w") as archive:
+        member = tarfile.TarInfo(name)
+        member.size = len(data)
+        archive.addfile(member, io.BytesIO(data))
+    idx = tmp_path / "json.tar.idx"
+    create_tar_index(str(tar), str(idx))
+    if embedded:
+        idx.write_text(idx.read_text().rstrip() + ",embed\n")
+    aca = tmp_path / "json.aca"
+    manager = Manager(str(aca), campaign_store=str(tmp_path))
+    try:
+        manager.tar(tar, idx)
+        dsid = manager.cur.execute("SELECT rowid FROM dataset").fetchone()[0]
+    finally:
+        manager.close()
+    if embedded:
+        tar.unlink()
+    assert read_text_replica(str(aca), dsid) == payload
+    index = Index(str(tmp_path / "json.acx"), campaign_store=str(tmp_path))
+    try:
+        index.add([str(aca)])
+        values = {name: json.loads(value) for name, value in index.con.execute("SELECT name, value FROM variables")}
+        assert values == {"Name": "molecule", "Mass": 42.5}
+    finally:
+        index.close()
