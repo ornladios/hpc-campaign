@@ -45,6 +45,7 @@ REFERENCES = {
     "scalar_field": {"datasetid": "dataset"},
     "visualization_sequence": {},
     "visualization_variable": {"visid": "visualization_sequence", "datasetid": "dataset"},
+    "visualization_file": {"visid": "visualization_sequence", "datasetid": "dataset"},
     "visualization_item": {"visid": "visualization_sequence"},
     "provenance_document": {},
 }
@@ -65,6 +66,7 @@ COLUMNS = {
     "scalar_field": "datasetid metadata",
     "visualization_sequence": "visid name vistype thumbnail_itemuuid metadata",
     "visualization_variable": "visid datasetid variable_name role",
+    "visualization_file": "visid datasetid role",
     "visualization_item": "visid item_order item_type item_uuid metadata",
     "provenance_document": "uuid name format content sha256 active modtime",
 }
@@ -79,6 +81,7 @@ RELATION_KEYS = {
     "archiveidx": ("archiveid", "replicaid", "filename"),
     "scalar_field": ("datasetid",),
     "visualization_variable": ("visid", "datasetid", "variable_name", "role"),
+    "visualization_file": ("visid", "datasetid", "role"),
     "visualization_item": ("visid", "item_order"),
 }
 
@@ -106,7 +109,7 @@ def _columns(con: sqlite3.Connection, table: str) -> list[str]:
 
 def _check_schema(con: sqlite3.Connection) -> None:
     for table, columns in COLUMNS.items():
-        if table == "text_storage" and not _columns(con, table):
+        if table in {"text_storage", "visualization_file"} and not _columns(con, table):
             continue
         if _columns(con, table) != columns.split():
             raise MergeError(f"Unsupported application schema: {table}")
@@ -267,7 +270,7 @@ def install_history(con: sqlite3.Connection) -> None:
     con.execute("CREATE TABLE merge_head (uuid TEXT PRIMARY KEY)")
     # Allocate every identity before encoding references, including forward refs.
     for table in REFERENCES:
-        if table == "text_storage" and not _columns(con, table):
+        if table in {"text_storage", "visualization_file"} and not _columns(con, table):
             continue
         for row in con.execute(f'SELECT rowid, * FROM "{table}"').fetchall():
             entity_uuid = str(uuid.uuid4())
@@ -277,7 +280,7 @@ def install_history(con: sqlite3.Connection) -> None:
                 entity_uuid = str(uuid.UUID(row[1]))
             con.execute("INSERT INTO entity_identity VALUES (?, ?, ?, 1)", (table, row[0], entity_uuid))
     for table in REFERENCES:
-        if table == "text_storage" and not _columns(con, table):
+        if table in {"text_storage", "visualization_file"} and not _columns(con, table):
             continue
         columns = _columns(con, table)
         for row in con.execute(f'SELECT rowid, * FROM "{table}"').fetchall():
@@ -405,7 +408,7 @@ def _groups(operation: dict) -> set[str]:
 
 def _validate(con: sqlite3.Connection) -> None:
     for table, references in REFERENCES.items():
-        if table == "text_storage" and not _columns(con, table):
+        if table in {"text_storage", "visualization_file"} and not _columns(con, table):
             continue
         for row in con.execute(f'SELECT rowid, * FROM "{table}"').fetchall():
             _identity(con, table, row[0])
@@ -443,7 +446,7 @@ def _verify_snapshot(con: sqlite3.Connection, history: dict[str, dict]) -> None:
     }
     actual = {}
     for table in REFERENCES:
-        if table == "text_storage" and not _columns(con, table):
+        if table in {"text_storage", "visualization_file"} and not _columns(con, table):
             continue
         columns = _columns(con, table)
         for row in con.execute(f'SELECT rowid, * FROM "{table}"').fetchall():
@@ -485,12 +488,12 @@ def _apply_state(con: sqlite3.Connection, chosen: dict[tuple[str, str], dict]) -
             if (kind, entity_uuid) in live_entities
         }
         for table in reversed(REFERENCES):
-            if table == "text_storage" and not _columns(con, table):
+            if table in {"text_storage", "visualization_file"} and not _columns(con, table):
                 continue
             con.execute(f'DELETE FROM "{table}"')
         con.execute("UPDATE entity_identity SET active=0")
         for table in REFERENCES:
-            if table == "text_storage" and not _columns(con, table):
+            if table in {"text_storage", "visualization_file"} and not _columns(con, table):
                 continue
             claimed = {local_id for (kind, _), local_id in mapping.items() if kind == table}
             operations = [op for (kind, _), op in chosen.items() if kind == table and op["after_value"] != "null"]
@@ -564,8 +567,10 @@ def _merge_snapshot(destination: sqlite3.Connection, origin: sqlite3.Connection,
         raise MergeError("Campaign identity or baseline differs; upgrade once before copying")
     if _columns(origin, "text_storage"):
         ensure_text_storage(destination)
+    if _columns(origin, "visualization_file"):
+        ensure_visualization_file(destination)
     for table in REFERENCES:
-        if table == "text_storage" and not _columns(origin, table):
+        if table in {"text_storage", "visualization_file"} and not _columns(origin, table):
             continue
         if _columns(destination, table) != _columns(origin, table):
             raise MergeError(f"Incompatible schema: {table}")
@@ -664,7 +669,7 @@ def _empty_fork(destination: sqlite3.Connection, source: Path) -> None:
     replay(True)
     try:
         for table in reversed(REFERENCES):
-            if table == "text_storage" and not _columns(destination, table):
+            if table in {"text_storage", "visualization_file"} and not _columns(destination, table):
                 continue
             destination.execute(f'DELETE FROM "{table}"')
         for table in ("entity_identity", "change_log", "merge_head"):
@@ -730,14 +735,25 @@ def main(args=None, prog=None):
 
 def ensure_text_storage(con: sqlite3.Connection) -> None:
     """Add replica compression metadata, including capture on existing ACA 0.8 archives."""
-    if _columns(con, "text_storage"):
-        return
-    con.execute(
-        "CREATE TABLE text_storage (replicaid INT PRIMARY KEY, compression TEXT NOT NULL, lenorig INT NOT NULL)"
+    _ensure_optional_table(
+        con, "text_storage", "replicaid INT PRIMARY KEY, compression TEXT NOT NULL, lenorig INT NOT NULL"
     )
+
+
+def ensure_visualization_file(con: sqlite3.Connection) -> None:
+    """Add visualization file associations with history capture on existing archives."""
+    _ensure_optional_table(
+        con, "visualization_file", "visid INT, datasetid INT, role TEXT, PRIMARY KEY (visid, datasetid, role)"
+    )
+
+
+def _ensure_optional_table(con: sqlite3.Connection, table: str, definition: str) -> None:
+    if _columns(con, table):
+        return
+    con.execute(f'CREATE TABLE "{table}" ({definition})')
     if not con.execute("SELECT 1 FROM sqlite_master WHERE name='merge_meta'").fetchone():
         return
-    columns = COLUMNS["text_storage"].split()
+    columns = COLUMNS[table].split()
     old = ",".join(f'OLD."{c}"' for c in columns)
     new = ",".join(f'NEW."{c}"' for c in columns)
     nulls = ",".join("NULL" for _ in columns)
@@ -747,8 +763,8 @@ def ensure_text_storage(con: sqlite3.Connection) -> None:
         "delete": f"OLD.rowid, OLD.rowid, {old}, {nulls}",
     }.items():
         con.execute(
-            f'CREATE TRIGGER "aca_text_storage_{action}" AFTER {action} ON text_storage '
-            f"BEGIN SELECT aca_capture('text_storage', '{action}', {args}); END"
+            f'CREATE TRIGGER "aca_{table}_{action}" AFTER {action} ON "{table}" '
+            f"BEGIN SELECT aca_capture('{table}', '{action}', {args}); END"
         )
 
 

@@ -47,6 +47,39 @@ def test_schema_error_names_unexpected_tables(tmp_path):
         manager.close()
 
 
+def test_visualization_files_merge_into_older_archive(tmp_path):
+    a = archive(tmp_path)
+    b = fork(a, tmp_path)
+    try:
+        # A pre-extension fork has no file association table.
+        b.con.execute("DROP TABLE visualization_file")
+        for manager, name in ((b, "local"), (a, "remote")):
+            manager.con.execute("INSERT INTO dataset (name, uuid) VALUES (?, ?)", (name, str(uuid4())))
+            manager.con.execute("INSERT INTO visualization_sequence (name, vistype) VALUES (?, 'test')", (name,))
+            manager.con.commit()
+        a.con.execute("INSERT INTO visualization_file VALUES (1, 1, 'source')")
+        a.con.commit()
+        assert b.merge(a.args.campaign_file_name, apply=True).applied
+        assert tuple(
+            b.con.execute(
+                "SELECT v.name, d.name, f.role FROM visualization_file f "
+                "JOIN visualization_sequence v ON v.visid=f.visid JOIN dataset d ON d.rowid=f.datasetid"
+            ).fetchone()
+        ) == ("remote", "remote", "source")
+        assert a.merge(b.args.campaign_file_name, apply=True).applied
+        b.con.execute("UPDATE visualization_file SET role='input'")
+        b.con.commit()
+        assert a.merge(b.args.campaign_file_name, apply=True).applied
+        assert a.con.execute("SELECT role FROM visualization_file").fetchone()[0] == "input"
+        b.con.execute("DELETE FROM visualization_file")
+        b.con.commit()
+        assert a.merge(b.args.campaign_file_name, apply=True).applied
+        assert a.con.execute("SELECT COUNT(*) FROM visualization_file").fetchone()[0] == 0
+    finally:
+        a.close()
+        b.close()
+
+
 def fork(manager, tmp_path, name="b.aca"):
     manager.con.commit()
     shutil.copyfile(manager.args.campaign_file_name, tmp_path / name)

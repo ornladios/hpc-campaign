@@ -477,6 +477,9 @@ def ensure_visualization_tables(cur: sqlite3.Cursor, con: sqlite3.Connection, co
         + " (visid INT, item_order INT, item_type TEXT, item_uuid TEXT, metadata TEXT, "
         + "PRIMARY KEY (visid, item_order))",
     )
+    from .merge import ensure_visualization_file  # pylint: disable=import-outside-toplevel
+
+    ensure_visualization_file(con)
     if commit:
         sql_commit(con)
 
