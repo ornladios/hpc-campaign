@@ -13,6 +13,7 @@ import pytest
 from PIL import Image
 from prov.model import Namespace, ProvDocument
 
+from hpc_campaign.history_storage import DICTIONARY_TABLES, HistoryStorage
 from hpc_campaign.manager import Manager
 from hpc_campaign.merge import MergeError, _check_schema, _history, _state, initialize_connection
 from hpc_campaign.prov_store import canonical_prov_json
@@ -136,14 +137,16 @@ def test_capture_rollback_savepoint_rowid_reuse_and_blob(tmp_path):
     a.con.execute("ROLLBACK TO inner_edit")
     a.con.execute("RELEASE inner_edit")
     a.con.commit()
-    old_uuid = a.con.execute("SELECT uuid FROM entity_identity WHERE kind='host'").fetchone()[0]
+    old_uuid = HistoryStorage(a.con).identity("host", 1)
     a.con.execute("DELETE FROM host")
     host(a, "new")
     a.con.execute("INSERT INTO file(name,data) VALUES ('bytes', ?)", (b"\x00\xff\x80",))
     a.con.execute("DELETE FROM file")
     a.con.commit()
-    assert a.con.execute("SELECT uuid FROM entity_identity WHERE kind='host' AND active=1").fetchone()[0] != old_uuid
-    logs = a.con.execute("SELECT after_value FROM change_log WHERE kind='file' AND action='insert'").fetchone()[0]
+    assert HistoryStorage(a.con).identity("host", 1) != old_uuid
+    logs = next(
+        op["after_value"] for op in _history(a.con).values() if op["kind"] == "file" and op["action"] == "insert"
+    )
     assert "AP+A" in logs
     assert b.merge(a.args.campaign_file_name, apply=True).applied
     assert b.con.execute("SELECT hostname FROM host").fetchone()[0] == "new"
@@ -180,7 +183,8 @@ def test_merge_retired_rowid_claimed_by_another_entity(tmp_path):
     } == {("uses-alpha", "alpha"), ("uses-beta", "beta")}
     assert (
         a.con.execute(
-            "SELECT count(*) FROM key JOIN entity_identity i ON i.kind='key' AND i.local_id=key.rowid WHERE i.active=1"
+            "SELECT count(*) FROM key JOIN entity_identity i ON i.local_id=key.rowid "
+            "JOIN history_kind k ON k.id=i.kind WHERE k.name='key' AND i.active=1"
         ).fetchone()[0]
         == 2
     )
@@ -204,9 +208,13 @@ def test_history_state_independent_of_storage_order(tmp_path):
     history = _history(a.con)
     expected = _state(history)
     # Rebuild in reverse physical order, including two independent fork tips.
-    rows = a.con.execute("SELECT * FROM change_log ORDER BY rowid DESC").fetchall()
+    rows = [tuple(row)[1:] for row in a.con.execute("SELECT * FROM change_log ORDER BY rowid DESC")]
     a.con.execute("DELETE FROM change_log")
-    a.con.executemany("INSERT INTO change_log VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    a.con.executemany(
+        "INSERT INTO change_log(uuid,transaction_id,sequence,timestamp_ns,entity_id,object_key,action,"
+        "before_value,after_value,parents) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        rows,
+    )
     a.con.commit()
     assert _state(_history(a.con)) == expected
     assert _state(dict(reversed(list(history.items())))) == expected
@@ -282,6 +290,7 @@ def test_upgrade_legacy_additive_tables_blob_and_idempotence(tmp_path):
     for row in a.con.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
         a.con.execute(f'DROP TRIGGER "{row[0]}"')
     for table in (
+        *DICTIONARY_TABLES,
         "merge_head",
         "merge_meta",
         "entity_identity",
@@ -327,7 +336,7 @@ def test_relationship_key_updates_are_delete_insert_operations(tmp_path):
     assert a.merge(b.args.campaign_file_name, apply=True).applied
     assert a.con.execute("SELECT replicaid FROM repfiles").fetchone()[0] == 2
     assert a.con.execute("SELECT data FROM file").fetchone()[0] == b"\x00\xff"
-    actions = [r[0] for r in b.con.execute("SELECT action FROM change_log WHERE kind='repfiles'")]
+    actions = [op["action"] for op in _history(b.con).values() if op["kind"] == "repfiles"]
     assert actions == ["insert", "delete", "insert"]
 
 
@@ -386,11 +395,11 @@ def test_savepoint_outer_transactions_and_replace(tmp_path):
         a.con.execute("SAVEPOINT outer_transaction")
         host(a, name)
         a.con.execute("RELEASE outer_transaction")
-    transactions = a.con.execute("SELECT DISTINCT transaction_uuid FROM change_log").fetchall()
+    transactions = a.con.execute("SELECT DISTINCT transaction_id FROM change_log").fetchall()
     assert len(transactions) == 2
     a.con.execute("INSERT OR REPLACE INTO host VALUES ('one','replacement',1,0,'file')")
     a.con.commit()
-    assert [r[0] for r in a.con.execute("SELECT action FROM change_log")][-2:] == ["delete", "insert"]
+    assert [op["action"] for op in _history(a.con).values()][-2:] == ["delete", "insert"]
 
 
 def test_provenance_document_replay_and_concurrent_documents(tmp_path):
@@ -437,6 +446,7 @@ def test_migration_failure_is_atomic(tmp_path):
     for row in a.con.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
         a.con.execute(f'DROP TRIGGER "{row[0]}"')
     for table in (
+        *DICTIONARY_TABLES,
         "merge_head",
         "merge_meta",
         "change_log",

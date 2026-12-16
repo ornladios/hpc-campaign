@@ -19,6 +19,7 @@ from pathlib import Path
 from time import time_ns
 from typing import Any, Callable
 
+from .history_storage import DICTIONARY_TABLES, HISTORY_COLUMNS, HistoryStorage
 from .utils import get_path, set_default_args_from_config
 
 # Dependency order; every local integer reference is declared here.
@@ -113,14 +114,18 @@ def _check_schema(con: sqlite3.Connection) -> None:
             continue
         if _columns(con, table) != columns.split():
             raise MergeError(f"Unsupported application schema: {table}")
-    allowed = set(REFERENCES) | {
-        "info",
-        "campaign_identity",
-        "merge_meta",
-        "entity_identity",
-        "change_log",
-        "merge_head",
-    }
+    allowed = (
+        set(REFERENCES)
+        | set(DICTIONARY_TABLES)
+        | {
+            "info",
+            "campaign_identity",
+            "merge_meta",
+            "entity_identity",
+            "change_log",
+            "merge_head",
+        }
+    )
     tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     unsupported = sorted(table for table in tables if table not in allowed and not table.startswith("sqlite_"))
     if unsupported:
@@ -128,17 +133,10 @@ def _check_schema(con: sqlite3.Connection) -> None:
 
 
 def _identity(con: sqlite3.Connection, table: str, rowid: int, *, retired: bool = False) -> str:
-    row = con.execute(
-        "SELECT uuid FROM entity_identity WHERE kind=? AND local_id=? AND active=1", (table, rowid)
-    ).fetchone()
-    if row is None and retired:
-        row = con.execute(
-            "SELECT uuid FROM entity_identity WHERE kind=? AND local_id=? ORDER BY rowid DESC LIMIT 1",
-            (table, rowid),
-        ).fetchone()
-    if row is None:
+    value = HistoryStorage(con).identity(table, rowid, retired=retired)
+    if value is None:
         raise MergeError(f"Missing identity: {table}/{rowid}")
-    return str(row[0])
+    return value
 
 
 def _portable(con: sqlite3.Connection, table: str, values: dict) -> dict:
@@ -170,6 +168,10 @@ def initialize_connection(con: sqlite3.Connection) -> Callable[[bool], None]:
     themselves participate in SQLite rollback. The returned private replay
     control is for internal reconstruction only; SQL cannot disable capture.
     """
+    if con.execute("SELECT 1 FROM sqlite_master WHERE name='merge_meta'").fetchone():
+        if con.execute("SELECT protocol FROM merge_meta").fetchone()[0] != 2:
+            raise MergeError("Unsupported merge protocol; rebuild experimental ACA 0.8 archives with current tools")
+    storage = HistoryStorage(con)
     writer = str(uuid.uuid4())
     context = {"transaction": str(uuid.uuid4()), "replay": False}
 
@@ -196,10 +198,7 @@ def initialize_connection(con: sqlite3.Connection) -> Callable[[bool], None]:
                 entity_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "aca-key:" + str(after_raw["keyid"])))
             if table == "provenance_document":
                 entity_uuid = str(uuid.UUID(after_raw["uuid"]))
-            identity_sql = "INSERT INTO entity_identity(kind, local_id, uuid, active) VALUES (?, ?, ?, 1)"
-            if table == "key":
-                identity_sql += " ON CONFLICT(kind, uuid) DO UPDATE SET local_id=excluded.local_id, active=1"
-            con.execute(identity_sql, (table, rowid, entity_uuid))
+            storage.put_identity(table, rowid, entity_uuid)
         else:
             entity_uuid = _identity(con, table, oldid)
         before = None if action == "insert" else _portable(con, table, before_raw)
@@ -214,29 +213,33 @@ def initialize_connection(con: sqlite3.Connection) -> Callable[[bool], None]:
             capture(table, "delete", oldid, oldid, *values[:count], *empty)
             capture(table, "insert", rowid, rowid, *empty, *values[count:])
             return 0
-        parents = [row[0] for row in con.execute("SELECT uuid FROM merge_head")]
+        parents = storage.heads()
         operation = str(uuid.uuid4())
-        con.execute(
-            "INSERT INTO change_log VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                operation,
-                writer,
-                con.execute("SELECT count(*) FROM change_log").fetchone()[0] + 1,
-                context["transaction"],
-                time_ns(),
-                table,
-                key,
-                entity_uuid,
-                action,
-                _json(before),
-                _json(after),
-                _json(parents),
-            ),
+        storage.append(
+            dict(
+                zip(
+                    HISTORY_COLUMNS,
+                    (
+                        operation,
+                        writer,
+                        con.execute("SELECT coalesce(max(rowid),0)+1 FROM change_log").fetchone()[0],
+                        context["transaction"],
+                        time_ns(),
+                        table,
+                        key,
+                        entity_uuid,
+                        action,
+                        _json(before),
+                        _json(after),
+                        _json(parents),
+                    ),
+                    strict=True,
+                )
+            )
         )
-        con.execute("DELETE FROM merge_head")
-        con.execute("INSERT INTO merge_head VALUES (?)", (operation,))
+        storage.set_heads([operation])
         if action == "delete":
-            con.execute("UPDATE entity_identity SET active=0 WHERE kind=? AND uuid=?", (table, entity_uuid))
+            storage.retire(table, entity_uuid)
         return 0
 
     con.create_function("aca_capture", -1, capture)
@@ -256,18 +259,9 @@ def install_history(con: sqlite3.Connection) -> None:
     _check_schema(con)
     initialize_connection(con)
     con.execute("CREATE TABLE merge_meta (baseline TEXT PRIMARY KEY, protocol INTEGER NOT NULL)")
-    con.execute("INSERT INTO merge_meta VALUES (?, 1)", (str(uuid.uuid4()),))
-    con.execute(
-        "CREATE TABLE entity_identity (kind TEXT, local_id INTEGER, uuid TEXT, active INTEGER NOT NULL, "
-        "PRIMARY KEY(kind, uuid))"
-    )
-    con.execute("CREATE UNIQUE INDEX entity_active ON entity_identity(kind, local_id) WHERE active=1")
-    con.execute(
-        "CREATE TABLE change_log (uuid TEXT PRIMARY KEY, writer TEXT, sequence INTEGER, transaction_uuid TEXT, "
-        "timestamp_ns INTEGER, kind TEXT, object_key TEXT, entity_uuid TEXT, action TEXT, "
-        "before_value TEXT, after_value TEXT, parents TEXT)"
-    )
-    con.execute("CREATE TABLE merge_head (uuid TEXT PRIMARY KEY)")
+    con.execute("INSERT INTO merge_meta VALUES (?, 2)", (str(uuid.uuid4()),))
+    storage = HistoryStorage(con)
+    storage.create()
     # Allocate every identity before encoding references, including forward refs.
     for table in REFERENCES:
         if table in {"text_storage", "visualization_file"} and not _columns(con, table):
@@ -278,7 +272,7 @@ def install_history(con: sqlite3.Connection) -> None:
                 entity_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "aca-key:" + str(row[1])))
             if table == "provenance_document":
                 entity_uuid = str(uuid.UUID(row[1]))
-            con.execute("INSERT INTO entity_identity VALUES (?, ?, ?, 1)", (table, row[0], entity_uuid))
+            storage.put_identity(table, row[0], entity_uuid)
     for table in REFERENCES:
         if table in {"text_storage", "visualization_file"} and not _columns(con, table):
             continue
@@ -287,22 +281,30 @@ def install_history(con: sqlite3.Connection) -> None:
             entity_uuid = _identity(con, table, row[0])
             values = _portable(con, table, dict(zip(columns, tuple(row)[1:], strict=True)))
             operation = str(uuid.uuid4())
-            parents = [r[0] for r in con.execute("SELECT uuid FROM merge_head")]
-            con.execute(
-                "INSERT INTO change_log VALUES (?, 'baseline', 0, ?, ?, ?, ?, ?, 'baseline', 'null', ?, ?)",
-                (
-                    operation,
-                    con.execute("SELECT baseline FROM merge_meta").fetchone()[0],
-                    time_ns(),
-                    table,
-                    _row_key(table, values, entity_uuid),
-                    entity_uuid,
-                    _json(values),
-                    _json(parents),
-                ),
+            parents = storage.heads()
+            storage.append(
+                dict(
+                    zip(
+                        HISTORY_COLUMNS,
+                        (
+                            operation,
+                            "baseline",
+                            0,
+                            con.execute("SELECT baseline FROM merge_meta").fetchone()[0],
+                            time_ns(),
+                            table,
+                            _row_key(table, values, entity_uuid),
+                            entity_uuid,
+                            "baseline",
+                            "null",
+                            _json(values),
+                            _json(parents),
+                        ),
+                        strict=True,
+                    )
+                )
             )
-            con.execute("DELETE FROM merge_head")
-            con.execute("INSERT INTO merge_head VALUES (?)", (operation,))
+            storage.set_heads([operation])
         old = ",".join(f'OLD."{c}"' for c in columns)
         new = ",".join(f'NEW."{c}"' for c in columns)
         nulls = ",".join("NULL" for _ in columns)
@@ -333,8 +335,10 @@ def _decode_blob(value: dict) -> bytes:
 
 
 def _history(con: sqlite3.Connection) -> dict[str, dict]:
-    columns = _columns(con, "change_log")
-    history = {row[0]: dict(zip(columns, row, strict=True)) for row in con.execute("SELECT * FROM change_log")}
+    try:
+        history = HistoryStorage(con).records()
+    except (KeyError, TypeError, ValueError, sqlite3.Error) as exc:
+        raise MergeError(f"Invalid history storage: {exc}") from exc
     for operation in history.values():
         if operation["kind"] not in REFERENCES:
             raise MergeError("Unknown operation table")
@@ -353,7 +357,7 @@ def _state(history: dict[str, dict]) -> dict[tuple[str, str], dict]:
     remaining = {}
     for opid, operation in history.items():
         parents = set(json.loads(operation["parents"]))
-        if missing := parents - history.keys():
+        if missing := {parent for parent in parents if parent not in history}:
             raise MergeError(f"Missing parent in causal history: {sorted(missing)}")
         remaining[opid] = len(parents)
         for parent in parents:
@@ -464,8 +468,8 @@ def _check_format(con: sqlite3.Connection) -> tuple:
             raise MergeError("Merge requires ACA 0.8; upgrade once before copying")
         meta = tuple(con.execute("SELECT baseline, protocol FROM merge_meta").fetchone())
         campaign = con.execute("SELECT uuid FROM campaign_identity").fetchone()[0]
-        if meta[1] != 1:
-            raise MergeError("Unsupported merge protocol")
+        if meta[1] != 2:
+            raise MergeError("Unsupported merge protocol; rebuild experimental ACA 0.8 archives with current tools")
         _check_schema(con)
         return campaign, meta
     except (sqlite3.Error, TypeError, IndexError) as exc:
@@ -476,15 +480,14 @@ def _check_format(con: sqlite3.Connection) -> tuple:
 def _apply_state(con: sqlite3.Connection, chosen: dict[tuple[str, str], dict]) -> None:
     """Materialize the combined final state with dependency-aware UUID remapping."""
     replay = initialize_connection(con)
+    storage = HistoryStorage(con)
     replay(True)
     try:
         live_entities = {(op["kind"], op["entity_uuid"]) for op in chosen.values() if op["after_value"] != "null"}
         # Reserve surviving active IDs before considering any retired mapping.
         mapping: dict[tuple[str, str], int] = {
             (kind, entity_uuid): local_id
-            for kind, entity_uuid, local_id in con.execute(
-                "SELECT kind, uuid, local_id FROM entity_identity WHERE active=1"
-            )
+            for kind, local_id, entity_uuid, _ in storage.identities(active_only=True)
             if (kind, entity_uuid) in live_entities
         }
         for table in reversed(REFERENCES):
@@ -509,27 +512,19 @@ def _apply_state(con: sqlite3.Connection, chosen: dict[tuple[str, str], dict]) -
                         elif "blob" in value:
                             values[column] = _decode_blob(value)
                 entity_uuid = operation["entity_uuid"]
-                existing = con.execute(
-                    "SELECT local_id FROM entity_identity WHERE kind=? AND uuid=?", (table, entity_uuid)
-                ).fetchone()
+                existing = storage.local_id(table, entity_uuid)
                 rowid = mapping.get((table, entity_uuid))
                 if rowid is None:
                     # Reuse a retired ID only if no chosen entity claims it.
-                    rowid = existing[0] if existing else None
+                    rowid = existing
                     if rowid is None or rowid in claimed:
-                        rowid = con.execute(
-                            "SELECT coalesce(max(local_id), 0)+1 FROM entity_identity WHERE kind=?", (table,)
-                        ).fetchone()[0]
+                        rowid = storage.next_local_id(table)
                 claimed.add(rowid)
                 columns = ["rowid", *values]
                 marks = ",".join("?" for _ in columns)
                 quoted = ",".join(f'"{column}"' for column in columns)
                 con.execute(f'INSERT INTO "{table}" ({quoted}) VALUES ({marks})', [rowid, *values.values()])
-                con.execute(
-                    "INSERT INTO entity_identity VALUES (?, ?, ?, 1) "
-                    "ON CONFLICT(kind, uuid) DO UPDATE SET local_id=excluded.local_id, active=1",
-                    (table, rowid, entity_uuid),
-                )
+                storage.put_identity(table, rowid, entity_uuid)
                 mapping[(table, entity_uuid)] = rowid
         _validate(con)
     finally:
@@ -621,16 +616,13 @@ def _merge_snapshot(destination: sqlite3.Connection, origin: sqlite3.Connection,
         return MergeResult(len(incoming), tuple(sorted(conflicts)))
     if apply and incoming:
         _apply_state(destination, chosen)
+        storage = HistoryStorage(destination)
         for operation in incoming.values():
-            destination.execute(
-                "INSERT OR IGNORE INTO entity_identity VALUES (?, NULL, ?, 0)",
-                (operation["kind"], operation["entity_uuid"]),
-            )
+            storage.put_identity(operation["kind"], None, operation["entity_uuid"], active=False)
         for operation in incoming.values():
-            destination.execute("INSERT INTO change_log VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", tuple(operation.values()))
+            storage.append(operation)
         parents = {parent for op in combined.values() for parent in json.loads(op["parents"])}
-        destination.execute("DELETE FROM merge_head")
-        destination.executemany("INSERT INTO merge_head VALUES (?)", [(key,) for key in combined if key not in parents])
+        storage.set_heads([key for key in combined if key not in parents])
     return MergeResult(len(incoming), (), apply)
 
 
@@ -672,7 +664,7 @@ def _empty_fork(destination: sqlite3.Connection, source: Path) -> None:
             if table in {"text_storage", "visualization_file"} and not _columns(destination, table):
                 continue
             destination.execute(f'DELETE FROM "{table}"')
-        for table in ("entity_identity", "change_log", "merge_head"):
+        for table in ("change_log", "merge_head", "entity_identity"):
             destination.execute(f'DELETE FROM "{table}"')
         destination.commit()
     finally:

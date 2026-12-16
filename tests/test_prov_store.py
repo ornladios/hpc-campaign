@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from prov.model import PROV, Namespace, ProvDocument
 
+from hpc_campaign.history_storage import DICTIONARY_TABLES
 from hpc_campaign.manager import Manager
 from hpc_campaign.prov_store import (
     ProvenanceConflictError,
@@ -208,7 +209,7 @@ def test_adding_provenance_to_0_7_preserves_existing_dataset_uuid(tmp_path: Path
     # Remove the 0.8 extension to model a genuine legacy archive.
     for row in manager.con.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
         manager.con.execute(f'DROP TRIGGER "{row[0]}"')
-    for table in ("merge_head", "merge_meta", "change_log", "entity_identity"):
+    for table in (*DICTIONARY_TABLES, "merge_head", "merge_meta", "change_log", "entity_identity"):
         manager.con.execute(f'DROP TABLE "{table}"')
     manager.con.execute("DROP TABLE provenance_document")
     manager.con.execute("DROP TABLE campaign_identity")

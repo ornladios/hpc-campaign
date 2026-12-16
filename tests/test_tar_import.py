@@ -9,6 +9,7 @@ import uuid
 import pytest
 from PIL import Image
 
+from hpc_campaign.history_storage import HistoryStorage
 from hpc_campaign.manager import Manager
 from hpc_campaign.merge import _history, _verify_snapshot
 from hpc_campaign.taridx import create_tar_index
@@ -16,23 +17,22 @@ from hpc_campaign.taridx import create_tar_index
 
 def assert_final_tar_history(manager, tar):
     """Reader staging paths must never become recorded dataset locations."""
-    assert not manager.con.execute(
-        "SELECT 1 FROM change_log WHERE kind IN ('dataset', 'replica') AND action != 'insert'"
-    ).fetchall()
+    history = _history(manager.con)
+    assert not any(op["kind"] in {"dataset", "replica"} and op["action"] != "insert" for op in history.values())
     for dataset_uuid, name in manager.con.execute(
         "SELECT d.uuid, r.name FROM dataset d JOIN replica r ON r.datasetid=d.rowid"
     ):
         assert dataset_uuid == uuid.uuid3(uuid.NAMESPACE_URL, f"{tar.resolve()}#{name}").hex
-    archive_uuid = manager.con.execute("SELECT uuid FROM entity_identity WHERE kind='archive'").fetchone()[0]
+    archive_uuid = HistoryStorage(manager.con).identity("archive", 1)
     names = {row[0] for row in manager.con.execute("SELECT name FROM replica")}
-    for (value,) in manager.con.execute("SELECT after_value FROM change_log WHERE kind='replica'"):
-        replica = json.loads(value)
+    for op in history.values():
+        if op["kind"] != "replica":
+            continue
+        replica = json.loads(op["after_value"])
         assert replica["name"] in names
         assert replica["archiveid"] == {"ref": ["archive", archive_uuid]}
-    assert not manager.con.execute(
-        "SELECT 1 FROM change_log WHERE before_value LIKE '%campaign-tar-%' OR after_value LIKE '%campaign-tar-%'"
-    ).fetchall()
-    _verify_snapshot(manager.con, _history(manager.con))
+    assert not any("campaign-tar-" in op["before_value"] + op["after_value"] for op in history.values())
+    _verify_snapshot(manager.con, history)
 
 
 @pytest.mark.parametrize("kind", ["text", "compressed", "image"])
@@ -63,20 +63,12 @@ def test_tar_history_records_final_location(tmp_path, kind, embedded):
         manager.tar(tar, index, host="storage", directory="/final/location", protocol="https")
         assert_final_tar_history(manager, tar)
         identities = [tuple(row) for row in manager.con.execute("SELECT * FROM entity_identity")]
-        history = [
-            tuple(row)
-            for row in manager.con.execute(
-                "SELECT * FROM change_log WHERE kind NOT IN ('host', 'directory', 'archive')"
-            )
-        ]
+        history = [op for op in _history(manager.con).values() if op["kind"] not in {"host", "directory", "archive"}]
         manager.tar(tar, index, host="storage", directory="/final/location", protocol="https")
         assert_final_tar_history(manager, tar)
         assert identities == [tuple(row) for row in manager.con.execute("SELECT * FROM entity_identity")]
         assert history == [
-            tuple(row)
-            for row in manager.con.execute(
-                "SELECT * FROM change_log WHERE kind NOT IN ('host', 'directory', 'archive')"
-            )
+            op for op in _history(manager.con).values() if op["kind"] not in {"host", "directory", "archive"}
         ]
     finally:
         manager.close()
@@ -104,12 +96,11 @@ def test_tar_reimport_records_real_changes(tmp_path, embedded):
             _verify_snapshot(manager.con, _history(manager.con))
         assert manager.con.execute("SELECT count(*) FROM replica").fetchone()[0] == 1
         assert manager.con.execute("SELECT count(*) FROM repfiles").fetchone()[0] == int(embedded)
-        assert not manager.con.execute("SELECT 1 FROM change_log WHERE kind='dataset' AND action='update'").fetchall()
-        updates = manager.con.execute(
-            "SELECT before_value, after_value FROM change_log WHERE kind='replica' AND action='update'"
-        ).fetchall()
+        history = _history(manager.con)
+        assert not any(op["kind"] == "dataset" and op["action"] == "update" for op in history.values())
+        updates = [op for op in history.values() if op["kind"] == "replica" and op["action"] == "update"]
         assert len(updates) == 1
-        before, after = (json.loads(value) for value in updates[0])
+        before, after = (json.loads(updates[0][field]) for field in ("before_value", "after_value"))
         assert {key for key in before if before[key] != after[key]} == {"size"}
         dsid = manager.con.execute("SELECT rowid FROM dataset").fetchone()[0]
         assert read_text_replica(str(aca), dsid) == b"updated content"

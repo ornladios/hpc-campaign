@@ -74,7 +74,7 @@ manager.close()
 Apply recomputes the plan under a destination write lock. It never trusts an
 old preview. Both preview and apply leave the source unchanged. A conflict
 prevents every destination change. Merge requires committed local work, the
-same campaign UUID, the same baseline, protocol 1, and the supported schema.
+same campaign UUID, the same baseline, protocol 2, and the supported schema.
 Independently upgraded 0.7 copies cannot be merged. Upgrade cannot recover
 historical edits: it records only the existing state, including soft deletions.
 Repeated 0.8 upgrades preserve the existing identities and baseline.
@@ -91,6 +91,9 @@ remain conflicts even if someone adjusts their clock.
 ## Protocol and storage
 
 `entity_identity` maps a table and local rowid to a UUID with an active flag.
+The table name is an integer reference to `history_kind`; the UUID is a
+16-byte (128-bit) BLOB, not a 16-bit integer. Its `entityid` integer primary key
+is a local storage reference and has no portable meaning.
 Retired mappings remain; the partial unique index prevents two active
 identities sharing a rowid. A reused rowid gets a new UUID. Imported objects
 already deleted in the source retain retired identities without a local rowid.
@@ -100,10 +103,44 @@ namespace-derived identities because they already identify the same key across
 copies. Relationships have portable natural keys; auxiliary identity mappings
 also track their local lifecycle.
 
-`change_log` retains operation UUID, writer UUID, sequence, transaction UUID,
-a fresh diagnostic timestamp, table, portable key, entity UUID, action,
-canonical before/after JSON and causal parents. Baseline entries are synthetic
-inserts. `merge_meta` stores the baseline UUID and protocol; `merge_head` stores
+Each `change_log` row describes one operation, not one entity. Its operation
+UUID identifies that particular edit; `entity_id` references the affected
+`entity_identity.entityid`. Many edits can reference the same entity. In the
+portable representation, this reference is exposed as `entity_uuid`, and its
+table name as `kind`. These columns are derived rather than repeated in every
+physical operation row. If dataset rowid 17 maps to entity UUID E, an update
+and later deletion both target E. A different archive can map E to rowid 31.
+Reusing rowid 17 after deletion creates a different entity UUID, so the old
+operations cannot accidentally target its replacement. The application-level
+`dataset.uuid` remains separate from this general merge identity.
+
+`change_log` retains operation UUID, sequence, a fresh diagnostic timestamp,
+entity reference, portable key, action, before/after values and causal parents.
+Writer and transaction UUIDs live once in `history_transaction`, referenced
+by the operation's `transaction_id`. `history_action` supplies integer action
+codes. Operation, entity, writer, transaction and frontier UUIDs use 16-byte
+BLOBs. Parents are packed consecutive 16-byte UUIDs, including every parent
+at a merge frontier; an empty BLOB represents no parents. When the portable
+object key is the entity UUID, a NULL stored key means to derive it from the
+entity mapping. Relationship keys keep their portable natural-key JSON.
+
+Top-level string `name` fields in before/after values use a pair of integer
+references into `history_path` and `history_role`. Paths preserve the exact
+prefix, including separators. Roles store repeated basenames. A role with
+`uses_stem=1` also reuses the final directory component: `323/323.xyz` and
+`78/78.xyz` share the `.xyz` role. Literal names and Unicode round-trip
+without substituting text in arbitrary user metadata. Application tables
+retain their original names, UUIDs and columns; this encoding applies only
+to history storage.
+
+The merge reader expands all local dictionaries to canonical portable records
+before comparing operations or translating references. Forks may assign
+different integer codes to the same kind, path or role. All dictionary and
+transaction allocations participate in the application transaction and its
+savepoints, so rollback does not leave allocated metadata behind.
+
+Baseline entries are synthetic inserts. `merge_meta` stores the baseline UUID
+and protocol; `merge_head` stores
 the current causal frontier. Every new operation references the entire known
 frontier. Ancestry, rather than clocks or source modification times, determines
 whether changes are sequential. Imported operations retain their original IDs,
@@ -115,6 +152,35 @@ Local integer primary keys are omitted from portable values. References carry
 table and UUID. Every BLOB is retained as base64 of its exact stored bytes with
 a SHA-256 integrity digest, including ciphertext and compressed metadata.
 History and payloads are never garbage-collected.
+
+This normalized layout is the sole supported ACA 0.8 history format, marked
+as protocol 2. Experimental 0.8/protocol-1 archives must be rebuilt. There is
+no legacy history decoder or migration path. Upgrading 0.7 creates a new
+baseline directly in the normalized layout.
+
+For inspection, the Python decoder returns portable operation records with
+UUID strings and decoded names. It works on ordinary read-only SQLite
+connections without registering SQL functions or creating views:
+
+```python
+import sqlite3
+from hpc_campaign.history_storage import HistoryStorage
+
+con = sqlite3.connect("file:example.aca?mode=ro", uri=True)
+operations = HistoryStorage(con).records()
+for operation in operations.values():
+    print(operation["kind"], operation["action"], operation["entity_uuid"])
+```
+
+Ordinary SQLite tools can inspect physical storage without those functions:
+
+```sql
+SELECT k.name AS kind, e.local_id, hex(e.uuid) AS entity_uuid, count(*) AS edits
+FROM change_log o
+JOIN entity_identity e ON e.entityid = o.entity_id
+JOIN history_kind k ON k.id = e.kind
+GROUP BY k.name, e.entityid;
+```
 
 Persistent AFTER triggers call a connection-local capture function. Identity,
 operation and frontier edits occur inside the same SQLite statement/transaction
