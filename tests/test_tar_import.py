@@ -144,7 +144,8 @@ def test_tar_import(tmp_path):
         manager.close()
 
 
-def test_tar_data(tmp_path, monkeypatch):
+@pytest.mark.parametrize("no_history", [False, True])
+def test_tar_data(tmp_path, monkeypatch, no_history):
     import adios2  # pylint: disable=import-outside-toplevel
     import h5py  # pylint: disable=import-outside-toplevel
     import numpy as np  # pylint: disable=import-outside-toplevel
@@ -178,7 +179,7 @@ def test_tar_data(tmp_path, monkeypatch):
         return original_extract(archive, member)
 
     monkeypatch.setattr(tarfile.TarFile, "extractfile", metadata_only)
-    manager = Manager(str(tmp_path / "data.aca"), campaign_store=str(tmp_path))
+    manager = Manager(str(tmp_path / "data.aca"), campaign_store=str(tmp_path), no_history=no_history)
     try:
         manager.tar(tar)
         assert {tuple(row) for row in manager.cur.execute("SELECT name, fileformat FROM dataset")} == {
@@ -190,14 +191,16 @@ def test_tar_data(tmp_path, monkeypatch):
         assert len(staging_calls) == 1
         assert not Path(staging_calls[0]).exists()
         assert manager.cur.execute("SELECT count(*) FROM archiveidx").fetchone()[0] > 2
-        assert_final_tar_history(manager, tar)
+        if not no_history:
+            assert_final_tar_history(manager, tar)
     finally:
         manager.close()
 
 
 @pytest.mark.parametrize("embedded", [False, True])
 @pytest.mark.parametrize("compressed", [False, True])
-def test_index_tar_json(tmp_path, embedded, compressed):
+@pytest.mark.parametrize("no_history", [False, True])
+def test_index_tar_json(tmp_path, embedded, compressed, no_history):
     import json  # pylint: disable=import-outside-toplevel
 
     import zstandard  # pylint: disable=import-outside-toplevel
@@ -218,7 +221,7 @@ def test_index_tar_json(tmp_path, embedded, compressed):
     if embedded:
         idx.write_text(idx.read_text().rstrip() + ",embed\n")
     aca = tmp_path / "json.aca"
-    manager = Manager(str(aca), campaign_store=str(tmp_path))
+    manager = Manager(str(aca), campaign_store=str(tmp_path), no_history=no_history)
     try:
         manager.tar(tar, idx)
         dsid = manager.cur.execute("SELECT rowid FROM dataset").fetchone()[0]

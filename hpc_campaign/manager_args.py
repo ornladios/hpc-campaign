@@ -20,6 +20,7 @@ __accepted_commands__ = [
     "time-series",
     "upgrade",
     "vacuum",
+    "remove-history",
 ]
 __accepted_commands_str__ = " | ".join(__accepted_commands__)
 
@@ -113,6 +114,11 @@ Type '%(prog)s <archive> <command> -h' for help on commands.
         parser.add_argument("--keyfile", "-k", help="Key file to encrypt metadata")
         parser.add_argument(
             "--truncate", "-t", help="Truncate existing archive, i.e. start from scratch", action="store_true"
+        )
+        parser.add_argument(
+            "--no-history",
+            action="store_true",
+            help="Create an ACA 0.8 publication archive without history; merging is unavailable",
         )
         # parser.add_argument("--s3_bucket", help="Bucket on S3 server", default=None)
         # parser.add_argument(
@@ -463,6 +469,10 @@ One may need to run upgrade several times to reach the newest format.
         parsers["upgrade"] = parser_upgrade
         parsers["vacuum"] = argparse.ArgumentParser(
             prog=f"{prog} <archive> vacuum", description="Reclaim unused space and compact an existing archive."
+        )
+        parsers["remove-history"] = argparse.ArgumentParser(
+            prog=f"{prog} <archive> remove-history",
+            description="Remove history and disable merging permanently; confirms before removal and compaction.",
         )
         return parsers
 

@@ -30,6 +30,7 @@ import yaml
 from PIL import Image as PILImage
 from prov.model import ProvDocument, QualifiedName
 
+from .campaign_mode import history_enabled
 from .image_publication import publish_image, publish_video
 from .info import InfoResult, collect_info, print_image_associations, print_info
 from .key import read_key
@@ -52,6 +53,7 @@ from .manager_funcs import (
     update,
 )
 from .merge import MergeResult, initialize_connection, merge_archive
+from .merge import remove_history as remove_merge_history
 from .prov_store import ProvDocumentInfo, ProvStore
 from .provenance import ActivityResult, CampaignProvenance
 from .schema import SchemaInterpretationError, interpret_campaign_schema_layout
@@ -94,6 +96,8 @@ class Manager:  # pylint: disable=too-many-public-methods
         campaign_store: str = "",
         keyfile: str = "",
         verbose: int = 0,
+        *,
+        no_history: bool = False,
     ):
         """
         Create Manager object for a campaign archive
@@ -105,12 +109,14 @@ class Manager:  # pylint: disable=too-many-public-methods
         :param keyfile: Optional encryption key to encrypt all metadata inside the campaign archive.
             Only applied to the operations in this session, existing information is not encrypted.
         :param verbose: Optional verbose for printing debug information if verbose > 0
+        :param no_history: Create a publication archive without merge history. Persistent on reopen.
         """
 
         if not archive:
             raise ValueError("Manager requires an archive path")
 
         self.args: argparse.Namespace = argparse.Namespace(archive=archive)
+        self.args.no_history = no_history
         self.args.verbose = verbose
         self.args.campaign_store = campaign_store
         self.args.hostname = hostname
@@ -165,7 +171,13 @@ class Manager:  # pylint: disable=too-many-public-methods
             raise FileNotFoundError(f"archive {self.args.campaign_file_name} does not exist")
 
         self.con = sqlite3.connect(self.args.campaign_file_name)
-        initialize_connection(self.con)
+        try:
+            if fileexists and not truncate and self.args.no_history and history_enabled(self.con):
+                raise ValueError("--no-history requires a new archive; existing history is preserved")
+            initialize_connection(self.con)
+        except Exception:
+            self.con.close()
+            raise
         self.con.row_factory = sqlite3.Row
         self.cur = self.con.cursor()
         self.connected = True
@@ -174,7 +186,14 @@ class Manager:  # pylint: disable=too-many-public-methods
             self._wipe_aca()
 
         if not fileexists or truncate:
-            create_tables(self.args.campaign_file_name, self.con)
+            create_tables(self.args.campaign_file_name, self.con, history=not self.args.no_history)
+
+    @property
+    def history_enabled(self) -> bool:
+        """Whether this archive records merge history (persisted in the file)."""
+        if not self.connected:
+            self.open()
+        return history_enabled(self.con)
 
     def close(self):
         """
@@ -185,6 +204,19 @@ class Manager:  # pylint: disable=too-many-public-methods
             self.cur.close()
             self.con.close()
             self.connected = False
+
+    def remove_history(self, *, confirm: bool = False) -> None:
+        """Permanently disable history and merging, then reclaim SQLite space.
+
+        Explicit confirmation is required for the irreversible history removal.
+        If vacuum fails, removal is already committed; vacuum can be retried.
+        """
+        if not confirm:
+            raise ValueError("Removing history permanently disables merging; pass confirm=True to proceed")
+        if not self.connected:
+            self.open(create=False, truncate=False)
+        remove_merge_history(self.con)
+        self.vacuum()
 
     def vacuum(self) -> None:
         """Compact an existing archive without committing pending changes."""
@@ -1713,6 +1745,7 @@ def main(args=None, prog=None):
         campaign_store=parser.args.campaign_store,
         keyfile=parser.args.keyfile,
         verbose=parser.args.verbose,
+        no_history=parser.args.no_history,
     )
 
     n_cmd = 0
@@ -1730,6 +1763,7 @@ def main(args=None, prog=None):
             "time-series",
             "upgrade",
             "vacuum",
+            "remove-history",
         ):
             create_allowed = False
         if n_cmd == 1:
@@ -1747,6 +1781,24 @@ def main(args=None, prog=None):
                 print_image_associations(info_data)
             else:
                 print_info(info_data)
+        elif parser.args.command == "remove-history":
+            if not manager.history_enabled:
+                print("History is already disabled (publication mode; merging unavailable).")
+            else:
+                print(
+                    "WARNING: This permanently deletes all change history and entity identities.\n"
+                    "The archive remains readable and editable as ACA 0.8, but it and its copies\n"
+                    "can no longer participate in merges. This cannot be undone."
+                )
+                try:
+                    confirmation = input("Remove history and permanently disable merging? [y/N] ")
+                except (EOFError, KeyboardInterrupt):
+                    confirmation = ""
+                if confirmation.strip().lower() in {"y", "yes"}:
+                    manager.remove_history(confirm=True)
+                    print("History removed; publication mode enabled and archive compacted.")
+                else:
+                    print("Cancelled; history preserved.")
         elif parser.args.command == "vacuum":
             manager.vacuum()
         elif parser.args.command == "data":

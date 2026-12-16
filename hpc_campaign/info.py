@@ -5,6 +5,7 @@ import json
 import sqlite3
 from dataclasses import dataclass, field
 
+from .campaign_mode import history_enabled
 from .utils import sizeof_fmt, sql_execute, timestamp_to_str
 
 
@@ -16,6 +17,7 @@ class ArchiveInfo:
     name: str
     version: str
     mod_time: int
+    history_enabled: bool = True
 
 
 @dataclass
@@ -599,6 +601,7 @@ def collect_info(  # pylint: disable=too-many-locals,too-many-statements
             name=row[1],
             version=row[2],
             mod_time=row[3],
+            history_enabled=history_enabled(con),
         )
     )
 
@@ -867,6 +870,8 @@ def format_info(info_data: InfoResult) -> str:  # pylint: disable=too-many-state
     archive_info = info_data.archive
     created_time = timestamp_to_str(archive_info.mod_time)
     lines.append(f"{archive_info.name}, version {archive_info.version}, created on {created_time}")
+    if not archive_info.history_enabled:
+        lines.append("History: disabled (publication mode; merging unavailable)")
     lines.append("")
 
     lines.append("Hosts and directories:")

@@ -147,3 +147,36 @@ archive explicitly with `hpc_campaign manager collection.aca vacuum` or
 `Manager.vacuum()`. Compaction preserves history, including its uncompressed tail,
 and requires no active transaction. It rewrites the database, can require temporary
 disk space up to twice the archive size, and can be blocked by other connections.
+
+### Publication archives without history (ACA 0.8)
+
+For large final collections that do not need fork merging, create a publication
+archive with:
+
+```sh
+hpc_campaign manager --no-history pubchem-publication.aca tar 1.tar 1.tar.idx
+```
+
+The mode is stored in the archive: later commands can edit it without repeating
+`--no-history`. No change log, history blocks, or merge entity identities are
+created. Data, embedded metadata, provenance documents, and normal readers remain
+available. Merge previews and merges are rejected, including merges of copies.
+Normal archives continue to record history by default.
+
+To remove history from an existing ACA 0.8 archive:
+
+```sh
+hpc_campaign manager pubchem-publication.aca remove-history
+```
+
+This command warns and asks for confirmation (default: cancel). Confirming
+permanently removes history and disables merging, then vacuums the archive. It
+preserves live application records and does not change other archive copies.
+The mode cannot be switched back to recover the lost history. If vacuum fails,
+history removal has already committed; rerun `vacuum` to compact the file.
+`--no-history` refuses to discard history from an existing normal archive.
+
+Python: `Manager(path, no_history=True)` creates a publication archive;
+`Manager(path)` respects its persisted mode. `manager.history_enabled` reports
+its mode. `manager.remove_history(confirm=True)` explicitly acknowledges permanent
+history removal; the Python method never prompts and refuses pending transactions.

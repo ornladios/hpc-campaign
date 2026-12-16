@@ -416,3 +416,22 @@ imports. Vacuum rewrites the database and requires temporary disk space and
 exclusive write access. It preserves all history, including the uncompressed
 tail. If compaction fails after a TAR import, the import is already committed;
 resolve the compaction error and run ``vacuum`` separately.
+
+Publication archives without history (ACA 0.8)
+--------------------------------------------
+
+Create a publication archive with
+``hpc_campaign manager --no-history publication.aca tar data.tar data.tar.idx``.
+The flag is a manager option before the subcommand. It applies to creation;
+subsequent edits honor the stored mode without repeating the flag. Such archives
+have no history or merge identities. Data, embedded metadata and provenance
+remain available, but merge previews and merges are rejected for sources and
+destinations, even when they are copies of the same publication archive.
+History remains enabled by default for ordinary archives.
+
+``hpc_campaign manager existing.aca remove-history`` permanently converts an
+existing ACA 0.8 archive to publication mode. It warns about lost history and
+merging, asks for confirmation (default: cancel), then removes history atomically
+and vacuums the file. Live application records and other archive copies are
+preserved. If vacuum fails, conversion is already committed and ``vacuum`` can
+be retried. The command cannot recover history or re-enable merging later.

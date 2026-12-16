@@ -267,11 +267,12 @@ def import_tar(  # pylint: disable=too-many-locals,too-many-statements,too-many-
                     manager.cur.execute("DELETE FROM repfiles WHERE replicaid=?", (replica,))
                 filenames = {member.name[len(name) + 1 :] if suffix == ".bp" else "" for member in entries}
                 for (filename,) in manager.cur.execute(
-                    "SELECT filename FROM archiveidx WHERE replicaid=?", (replica,)
+                    "SELECT filename FROM archiveidx WHERE archiveid=? AND replicaid=?", (archive_id, replica)
                 ).fetchall():
                     if filename not in filenames:
                         manager.cur.execute(
-                            "DELETE FROM archiveidx WHERE replicaid=? AND filename=?", (replica, filename)
+                            "DELETE FROM archiveidx WHERE archiveid=? AND replicaid=? AND filename=?",
+                            (archive_id, replica, filename),
                         )
                 for member in entries:
                     relative = member.name[len(name) + 1 :] if suffix == ".bp" else ""

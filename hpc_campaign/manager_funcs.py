@@ -33,6 +33,7 @@ import nacl.secret
 import nacl.utils
 from PIL import Image, UnidentifiedImageError
 
+from .campaign_mode import create_publication_mode
 from .config import ACA_VERSION
 from .hdf5_metadata import copy_hdf5_file_without_data, is_hdf5_dataset
 from .merge import ensure_text_storage
@@ -1935,7 +1936,7 @@ def update(args: argparse.Namespace, cur: sqlite3.Cursor, con: sqlite3.Connectio
     sql_commit(con)
 
 
-def create_tables(campaign_file_name: str, con: sqlite3.Connection):
+def create_tables(campaign_file_name: str, con: sqlite3.Connection, *, history: bool = True):
     print(f"Create new archive {campaign_file_name}")
     cur = con.cursor()
     sql_execute(cur, "create table info(id TEXT, name TEXT, version TEXT, modtime INT)")
@@ -2006,9 +2007,13 @@ def create_tables(campaign_file_name: str, con: sqlite3.Connection):
         + ", PRIMARY KEY (archiveid, replicaid, filename))",
     )
     sql_commit(con)
-    from .merge import install_history  # pylint: disable=import-outside-toplevel
+    from .merge import initialize_connection, install_history  # pylint: disable=import-outside-toplevel
 
-    install_history(con)
+    if history:
+        install_history(con)
+    else:
+        create_publication_mode(con)
+        initialize_connection(con)
     con.commit()
     cur.close()
     while not exists(campaign_file_name):

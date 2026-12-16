@@ -19,6 +19,7 @@ from pathlib import Path
 from time import time_ns
 from typing import Any, Callable
 
+from .campaign_mode import create_publication_mode, history_enabled
 from .history_storage import BLOCK_TABLES, DICTIONARY_TABLES, HISTORY_COLUMNS, HISTORY_PROTOCOL, HistoryStorage
 from .utils import get_path, set_default_args_from_config
 
@@ -122,6 +123,7 @@ def _check_schema(con: sqlite3.Connection) -> None:
             "info",
             "campaign_identity",
             "merge_meta",
+            "campaign_mode",
             "entity_identity",
             "change_log",
             "merge_head",
@@ -160,7 +162,7 @@ def _row_key(table: str, values: dict, entity_uuid: str) -> str:
     return entity_uuid
 
 
-def initialize_connection(con: sqlite3.Connection) -> Callable[[bool], None]:
+def initialize_connection(con: sqlite3.Connection) -> Callable[[bool], None]:  # pylint: disable=too-many-statements
     """Register mandatory capture functions on a writable connection.
 
     Register before writes. Reinitializing starts a fresh writer session.
@@ -169,6 +171,10 @@ def initialize_connection(con: sqlite3.Connection) -> Callable[[bool], None]:
     themselves participate in SQLite rollback. The returned private replay
     control is for internal reconstruction only; SQL cannot disable capture.
     """
+    if not history_enabled(con):
+        con.set_trace_callback(None)
+        con.execute("PRAGMA recursive_triggers=ON")
+        return lambda enabled: None
     if con.execute("SELECT 1 FROM sqlite_master WHERE name='merge_meta'").fetchone():
         if con.execute("SELECT protocol FROM merge_meta").fetchone()[0] != HISTORY_PROTOCOL:
             raise MergeError("Unsupported merge protocol; rebuild experimental ACA 0.8 archives with current tools")
@@ -256,8 +262,41 @@ def initialize_connection(con: sqlite3.Connection) -> Callable[[bool], None]:
     return replay
 
 
+def remove_history(con: sqlite3.Connection) -> None:
+    """Atomically make an ACA 0.8 archive publication-only. Caller confirms first."""
+    if con.in_transaction:
+        raise MergeError("Commit or roll back pending edits before removing history")
+    if not history_enabled(con):
+        return
+    _check_format(con)
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        for table in REFERENCES:
+            for action in ("insert", "update", "delete"):
+                con.execute(f'DROP TRIGGER IF EXISTS "aca_{table}_{action}"')
+        for table in (
+            "history_tail",
+            "change_log",
+            "history_block",
+            "history_tail_state",
+            "merge_head",
+            "entity_identity",
+            *DICTIONARY_TABLES,
+            "merge_meta",
+        ):
+            con.execute(f'DROP TABLE "{table}"')
+        create_publication_mode(con)
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    initialize_connection(con)
+
+
 def install_history(con: sqlite3.Connection) -> None:
     """Allocate a baseline and triggers. Caller owns the migration transaction."""
+    if not history_enabled(con):
+        raise MergeError("History is disabled for this publication archive; merging is unavailable")
     if con.execute("SELECT 1 FROM sqlite_master WHERE name='merge_meta'").fetchone():
         return
     _check_schema(con)
@@ -467,6 +506,8 @@ def _verify_snapshot(con: sqlite3.Connection, history: dict[str, dict]) -> None:
 
 
 def _check_format(con: sqlite3.Connection) -> tuple:
+    if not history_enabled(con):
+        raise MergeError("History is disabled for this publication archive; merging is unavailable")
     try:
         if con.execute("SELECT version FROM info WHERE id='ACA'").fetchone()[0] != "0.8":
             raise MergeError("Merge requires ACA 0.8; upgrade once before copying")
