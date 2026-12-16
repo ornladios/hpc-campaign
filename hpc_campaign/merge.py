@@ -187,19 +187,21 @@ def initialize_connection(con: sqlite3.Connection) -> Callable[[bool], None]:
     def capture(table: str, action: str, rowid: int, oldid: int, *values: Any) -> int:
         if context["replay"]:
             return 0
-        columns = _columns(con, table)
+        # Capture triggers are installed from this same supported schema.
+        columns = COLUMNS[table].split()
         count = len(columns)
         before_raw = dict(zip(columns, values[:count], strict=True))
         after_raw = dict(zip(columns, values[count:], strict=True))
         if action == "update" and rowid != oldid:
             raise MergeError("Changing local row IDs is unsupported")
+        entity_id = None
         if action == "insert":
             entity_uuid = str(uuid.uuid4())
             if table == "key":
                 entity_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "aca-key:" + str(after_raw["keyid"])))
             if table == "provenance_document":
                 entity_uuid = str(uuid.UUID(after_raw["uuid"]))
-            storage.put_identity(table, rowid, entity_uuid)
+            entity_id = storage.put_identity(table, rowid, entity_uuid)
         else:
             entity_uuid = _identity(con, table, oldid)
         before = None if action == "insert" else _portable(con, table, before_raw)
@@ -223,7 +225,7 @@ def initialize_connection(con: sqlite3.Connection) -> Callable[[bool], None]:
                     (
                         operation,
                         writer,
-                        con.execute("SELECT coalesce(max(rowid),0)+1 FROM change_log").fetchone()[0],
+                        None,
                         context["transaction"],
                         time_ns(),
                         table,
@@ -236,7 +238,8 @@ def initialize_connection(con: sqlite3.Connection) -> Callable[[bool], None]:
                     ),
                     strict=True,
                 )
-            )
+            ),
+            entity_id=entity_id,
         )
         storage.set_heads([operation])
         if action == "delete":

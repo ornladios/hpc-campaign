@@ -138,3 +138,32 @@ def test_experimental_protocol_is_rejected(protocol):
         con.execute("INSERT INTO merge_meta VALUES ('experimental',?)", (protocol,))
         with pytest.raises(MergeError, match="Unsupported merge protocol; rebuild"):
             initialize_connection(con)
+
+
+def test_capture_after_statement_abort_and_savepoint_rollback(tmp_path):
+    """Reused row IDs must retain neither history nor identities from failed writes."""
+    manager = manager_at(tmp_path)
+    try:
+        manager.con.execute("INSERT INTO dataset(name) VALUES ('retained')")
+        manager.con.commit()
+        manager.con.execute(
+            "CREATE TEMP TRIGGER reject_dataset BEFORE INSERT ON dataset "
+            "WHEN NEW.name='rejected' BEGIN SELECT RAISE(ABORT, 'rejected'); END"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="rejected"):
+            manager.con.execute("INSERT INTO dataset(name) VALUES ('rolled-back'),('rejected')")
+        manager.con.execute("SAVEPOINT provisional")
+        manager.con.execute("INSERT INTO dataset(name) VALUES ('also-rolled-back')")
+        manager.con.execute("ROLLBACK TO provisional")
+        manager.con.execute("RELEASE provisional")
+        manager.con.execute("INSERT INTO dataset(name) VALUES ('replacement')")
+        manager.con.commit()
+        history = _history(manager.con)
+        _verify_snapshot(manager.con, history)
+        assert {row[0] for row in manager.con.execute("SELECT name FROM dataset")} == {"retained", "replacement"}
+        assert len(history) == 2
+        assert {op["sequence"] for op in history.values()} == {1, 2}
+        assert manager.con.execute("SELECT count(*) FROM entity_identity").fetchone()[0] == 2
+        assert not manager.con.execute("PRAGMA foreign_key_check").fetchall()
+    finally:
+        manager.close()

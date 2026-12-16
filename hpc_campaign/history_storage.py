@@ -93,31 +93,32 @@ class HistoryStorage:
         return [(r[0], r[1], uuid_text(r[2]), r[3]) for r in rows]
 
     def identity(self, kind: str, local_id: int, *, retired: bool = False) -> str | None:
-        kind_row = self.con.execute("SELECT id FROM history_kind WHERE name=?", (kind,)).fetchone()
-        if kind_row is None:
-            return None
         row = self.con.execute(
-            "SELECT uuid FROM entity_identity WHERE kind=? AND local_id=? AND active=1", (kind_row[0], local_id)
+            "SELECT e.uuid FROM entity_identity e JOIN history_kind k ON k.id=e.kind "
+            "WHERE k.name=? AND e.local_id=? AND e.active=1",
+            (kind, local_id),
         ).fetchone()
         if row is None and retired:
             row = self.con.execute(
-                "SELECT uuid FROM entity_identity WHERE kind=? AND local_id=? ORDER BY entityid DESC LIMIT 1",
-                (kind_row[0], local_id),
+                "SELECT e.uuid FROM entity_identity e JOIN history_kind k ON k.id=e.kind "
+                "WHERE k.name=? AND e.local_id=? ORDER BY e.entityid DESC LIMIT 1",
+                (kind, local_id),
             ).fetchone()
         return uuid_text(row[0]) if row else None
 
-    def put_identity(self, kind: str, local_id: int | None, entity_uuid: str, *, active: bool = True) -> None:
+    def put_identity(self, kind: str, local_id: int | None, entity_uuid: str, *, active: bool = True) -> int | None:
         values = (self.kind_id(kind), local_id, uuid_bytes(entity_uuid))
         if not active:
             self.con.execute(
                 "INSERT OR IGNORE INTO entity_identity(kind,local_id,uuid,active) VALUES (?, ?, ?, 0)", values
             )
         else:
-            self.con.execute(
+            return self.con.execute(
                 "INSERT INTO entity_identity(kind,local_id,uuid,active) VALUES (?, ?, ?, 1) "
-                "ON CONFLICT(kind,uuid) DO UPDATE SET local_id=excluded.local_id, active=1",
+                "ON CONFLICT(kind,uuid) DO UPDATE SET local_id=excluded.local_id, active=1 RETURNING entityid",
                 values,
-            )
+            ).fetchone()[0]
+        return None
 
     def retire(self, kind: str, entity_uuid: str) -> None:
         self.con.execute(
@@ -146,6 +147,8 @@ class HistoryStorage:
         self.con.executemany("INSERT INTO merge_head VALUES (?)", [(uuid_bytes(h),) for h in heads])
 
     def encode_value(self, text: str) -> str:
+        if text == "null":
+            return text
         values = json.loads(text)
         if not isinstance(values, dict) or not isinstance(values.get("name"), str):
             return text
@@ -197,7 +200,13 @@ class HistoryStorage:
             raise ValueError("Invalid packed parent UUIDs")
         return canonical([uuid_text(value[n : n + 16]) for n in range(0, len(value), 16)])
 
-    def append(self, operation: dict) -> None:
+    def append(self, operation: dict, *, entity_id: int | None = None) -> None:
+        """Append an operation; capture can reuse its just-inserted identity ID.
+
+        A None sequence uses the allocated operation ID, preserving capture's
+        local ordering without an extra max(rowid) query. No allocation state
+        is cached outside SQLite, so statement and savepoint rollback are safe.
+        """
         tx_uuid = uuid_bytes(operation["transaction_uuid"])
         writer = None if operation["writer"] == "baseline" else uuid_bytes(operation["writer"])
         row = self.con.execute("SELECT id,writer FROM history_transaction WHERE uuid=?", (tx_uuid,)).fetchone()
@@ -209,12 +218,15 @@ class HistoryStorage:
             tx_id = row[0]
             if row[1] != writer:
                 raise ValueError("Transaction UUID has inconsistent writer")
-        entity = self.con.execute(
-            "SELECT entityid FROM entity_identity WHERE kind=? AND uuid=?",
-            (self.kind_id(operation["kind"]), uuid_bytes(operation["entity_uuid"])),
-        ).fetchone()
-        if entity is None:
-            raise ValueError("Missing operation entity identity")
+        if entity_id is None:
+            entity = self.con.execute(
+                "SELECT e.entityid FROM entity_identity e JOIN history_kind k ON k.id=e.kind "
+                "WHERE k.name=? AND e.uuid=?",
+                (operation["kind"], uuid_bytes(operation["entity_uuid"])),
+            ).fetchone()
+            if entity is None:
+                raise ValueError("Missing operation entity identity")
+            entity_id = entity[0]
         object_key = operation["object_key"]
         if object_key == operation["entity_uuid"]:
             object_key = None
@@ -224,9 +236,9 @@ class HistoryStorage:
         values = (
             opid,
             tx_id,
-            operation["sequence"],
+            opid if operation["sequence"] is None else operation["sequence"],
             operation["timestamp_ns"],
-            entity[0],
+            entity_id,
             object_key,
             ACTIONS.index(operation["action"]),
             self.encode_value(operation["before_value"]),
