@@ -19,6 +19,7 @@ __accepted_commands__ = [
     "archived-replica",
     "time-series",
     "upgrade",
+    "vacuum",
 ]
 __accepted_commands_str__ = " | ".join(__accepted_commands__)
 
@@ -188,6 +189,7 @@ file:     [encryption key]  size  date  [cheksum]  filename
         parser_tar.add_argument(
             "--protocol", default="fs", choices=["fs", "https", "http", "ftp", "s3", "kronos", "hpss"]
         )
+        parser_tar.add_argument("--no-vacuum", action="store_true", help="Skip compaction after import")
         parsers["tar"] = parser_tar
 
         # parser for the "data" command
@@ -459,6 +461,9 @@ One may need to run upgrade several times to reach the newest format.
 """,
         )
         parsers["upgrade"] = parser_upgrade
+        parsers["vacuum"] = argparse.ArgumentParser(
+            prog=f"{prog} <archive> vacuum", description="Reclaim unused space and compact an existing archive."
+        )
         return parsers
 
     def remove_prev_args(self, command: str, args: argparse.Namespace):
@@ -483,7 +488,16 @@ One may need to run upgrade several times to reach the newest format.
             del args.list_files
             del args.images
         elif command == "tar":
-            for field in ("file", "index", "include_patterns", "exclude_patterns", "host", "directory", "protocol"):
+            for field in (
+                "file",
+                "index",
+                "include_patterns",
+                "exclude_patterns",
+                "host",
+                "directory",
+                "protocol",
+                "no_vacuum",
+            ):
                 delattr(args, field)
         elif command == "delete":
             del args.name

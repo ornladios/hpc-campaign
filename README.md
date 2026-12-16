@@ -139,3 +139,11 @@ HDF5 datasets is stored as with the `data` command.
 The Python API provides the same behavior through
 `Manager.tar(file, index=None, include_patterns=None, exclude_patterns=None,
 host=None, directory=None, protocol="fs")` (options after `index` are keyword-only).
+
+TAR imports compact the campaign with SQLite `VACUUM` after a successful commit.
+Use `tar ... --no-vacuum` (Python: `Manager.tar(..., vacuum=False)`) to skip
+this rewrite during repeated imports and reuse free pages. Compact an existing
+archive explicitly with `hpc_campaign manager collection.aca vacuum` or
+`Manager.vacuum()`. Compaction preserves history, including its uncompressed tail,
+and requires no active transaction. It rewrites the database, can require temporary
+disk space up to twice the archive size, and can be blocked by other connections.

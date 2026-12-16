@@ -405,3 +405,14 @@ Comparing the campaign archive size to the data it points to can be done by the 
   $ du -sh /path/to/adios-campaign-store/demoproject/test_campaign_001 info.aca
   127K     /path/to/adios-campaign-store/demoproject/test_campaign_001 info.aca
 
+
+Compacting a campaign
+--------------------
+
+Run ``hpc_campaign manager collection.aca vacuum`` to reclaim unused SQLite
+pages and compact the archive. TAR imports run this automatically after a
+successful commit; pass ``--no-vacuum`` to defer compaction during repeated
+imports. Vacuum rewrites the database and requires temporary disk space and
+exclusive write access. It preserves all history, including the uncompressed
+tail. If compaction fails after a TAR import, the import is already committed;
+resolve the compaction error and run ``vacuum`` separately.

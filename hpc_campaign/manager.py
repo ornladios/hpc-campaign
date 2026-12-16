@@ -186,6 +186,14 @@ class Manager:  # pylint: disable=too-many-public-methods
             self.con.close()
             self.connected = False
 
+    def vacuum(self) -> None:
+        """Compact an existing archive without committing pending changes."""
+        if not self.connected:
+            self.open(create=False, truncate=False)
+        if self.con.in_transaction:
+            raise RuntimeError("Cannot vacuum an archive with an active transaction")
+        self.con.execute("VACUUM")
+
     def info(
         self,
         list_replicas: bool = False,
@@ -226,6 +234,7 @@ class Manager:  # pylint: disable=too-many-public-methods
         host: str | None = None,
         directory: str | None = None,
         protocol: str = "fs",
+        vacuum: bool = True,
     ):
         """Add TAR members as replicas; optional index rows may end with ``embed``."""
         from .tar_import import import_tar  # pylint: disable=import-outside-toplevel
@@ -233,6 +242,8 @@ class Manager:  # pylint: disable=too-many-public-methods
         if not self.connected:
             self.open(create=True, truncate=False)
         import_tar(self, file, index, include_patterns, exclude_patterns, host, directory, protocol)
+        if vacuum:
+            self.vacuum()
 
     def text(self, files: list[str | Path] | str | Path, name: str | None = None, store: bool = False):
         file_list = self.normalize_files(files)
@@ -1718,6 +1729,7 @@ def main(args=None, prog=None):
             "archived-replica",
             "time-series",
             "upgrade",
+            "vacuum",
         ):
             create_allowed = False
         if n_cmd == 1:
@@ -1735,6 +1747,8 @@ def main(args=None, prog=None):
                 print_image_associations(info_data)
             else:
                 print_info(info_data)
+        elif parser.args.command == "vacuum":
+            manager.vacuum()
         elif parser.args.command == "data":
             manager.data(parser.args.files, parser.args.name)
         elif parser.args.command == "text":
@@ -1750,6 +1764,7 @@ def main(args=None, prog=None):
                 host=parser.args.host,
                 directory=parser.args.directory,
                 protocol=parser.args.protocol,
+                vacuum=not parser.args.no_vacuum,
             )
         elif parser.args.command == "image":
             manager.image(parser.args.file, parser.args.name, parser.args.store, parser.args.thumbnail)

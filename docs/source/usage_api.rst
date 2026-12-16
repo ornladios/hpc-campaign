@@ -538,3 +538,13 @@ Comparing the campaign archive size to the data it points to can be done by the 
 
   $ du -sh /path/to/adios-campaign-store/demoproject/test_campaign_001 info.aca
   127K     /path/to/adios-campaign-store/demoproject/test_campaign_001 info.aca
+
+Compacting a campaign
+--------------------
+
+``Manager.vacuum()`` compacts an existing archive and reclaims unused SQLite
+pages. It refuses to run inside an active transaction rather than committing
+caller changes. ``Manager.tar()`` runs compaction after a successful import by
+default; use ``vacuum=False`` to defer it during repeated imports. Compaction
+preserves history and does not seal the uncompressed tail. A compaction failure
+after import does not undo the committed import.
