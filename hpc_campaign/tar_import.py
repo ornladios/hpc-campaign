@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from .manager_funcs import get_host_name, process_data, process_image, process_text_files
+from .manager_funcs import RecordedLocation, get_host_name, process_data, process_image, process_text_files
 from .merge import ensure_text_storage
 from .text_compression import BINARY_CONTAINER_SUFFIXES, TEXT_COMPRESSION_SUFFIXES, text_dataset_name
 
@@ -119,39 +119,43 @@ def import_tar(  # pylint: disable=too-many-locals,too-many-statements,too-many-
                             "thumbnail": None,
                         },
                     )
-                    before = manager.cur.execute("SELECT coalesce(max(rowid), 0) FROM replica").fetchone()[0]
                     processor = {"data": process_data, "text": process_text_files, "image": process_image}[kind]
-                    processor(args, manager.cur, host_id, dir_id, 0, str(path), str(path.parent))
+                    processor(
+                        args,
+                        manager.cur,
+                        host_id,
+                        dir_id,
+                        0,
+                        str(path),
+                        str(path.parent),
+                        recorded_location=RecordedLocation(
+                            uuid.uuid3(uuid.NAMESPACE_URL, f"{path}#{name}").hex, archive_id, name
+                        ),
+                    )
                     row = manager.cur.execute(
-                        "SELECT rowid, datasetid FROM replica WHERE rowid>?", (before,)
+                        "SELECT r.rowid FROM replica r JOIN dataset d ON d.rowid=r.datasetid "
+                        "WHERE d.name=? AND r.hostid=? AND r.dirid=? AND r.archiveid=? AND r.name=?",
+                        (dataset, host_id, dir_id, archive_id, name),
                     ).fetchone()
                     if row is None:
                         continue
-                    replica, dsid = row
-                    if existing is None:
-                        manager.cur.execute(
-                            "UPDATE dataset SET uuid=? WHERE rowid=?",
-                            (uuid.uuid3(uuid.NAMESPACE_URL, f"{path}#{name}").hex, dsid),
-                        )
-                    prior = manager.cur.execute(
-                        "SELECT rowid FROM replica WHERE datasetid=? AND hostid=? "
-                        "AND dirid=? AND archiveid=? AND name=?",
-                        (dsid, host_id, dir_id, archive_id, name),
-                    ).fetchone()
-                    if prior:
-                        # Reimports must not create duplicate locations.
-                        manager.cur.execute("DELETE FROM archiveidx WHERE replicaid=?", (prior[0],))
-                        manager.cur.execute("DELETE FROM repfiles WHERE replicaid=?", (prior[0],))
-                        manager.cur.execute("DELETE FROM text_storage WHERE replicaid=?", (prior[0],))
-                        manager.cur.execute("DELETE FROM resolution WHERE replicaid=?", (prior[0],))
-                        manager.cur.execute("DELETE FROM replica WHERE rowid=?", (prior[0],))
-                    manager.cur.execute(
-                        "UPDATE replica SET archiveid=?, name=? WHERE rowid=?", (archive_id, name, replica)
-                    )
+                    replica = row[0]
+                    if kind != "data" and name not in embedded:
+                        manager.cur.execute("DELETE FROM repfiles WHERE replicaid=?", (replica,))
+                    filenames = {member.name[len(name) + 1 :] if suffix == ".bp" else "" for member in entries}
+                    for (filename,) in manager.cur.execute(
+                        "SELECT filename FROM archiveidx WHERE replicaid=?", (replica,)
+                    ).fetchall():
+                        if filename not in filenames:
+                            manager.cur.execute(
+                                "DELETE FROM archiveidx WHERE replicaid=? AND filename=?", (replica, filename)
+                            )
                     for member in entries:
                         relative = member.name[len(name) + 1 :] if suffix == ".bp" else ""
                         manager.cur.execute(
                             "INSERT INTO archiveidx (archiveid, replicaid, filename, offset, offset_data, size) "
-                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(archiveid, replicaid, filename) "
+                            "DO UPDATE SET offset=excluded.offset, "
+                            "offset_data=excluded.offset_data, size=excluded.size",
                             (archive_id, replica, relative, member.offset, member.offset_data, member.size),
                         )

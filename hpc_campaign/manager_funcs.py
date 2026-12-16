@@ -19,6 +19,7 @@ import sys
 import tarfile
 import uuid
 import zlib
+from dataclasses import dataclass
 from hashlib import sha1
 from io import BytesIO
 from os import chdir, getcwd, remove, stat
@@ -778,6 +779,15 @@ def add_visualization_sequence(  # pylint: disable=too-many-statements
     return visid
 
 
+@dataclass(frozen=True)
+class RecordedLocation:
+    """Final dataset identity and replica location, independent of reader input paths."""
+
+    dataset_uuid: str
+    archive_id: int
+    name: str
+
+
 def process_data(
     args: argparse.Namespace,
     cur: sqlite3.Cursor,
@@ -786,12 +796,17 @@ def process_data(
     key_id: int,
     dirpath: str,
     location: str,
+    *,
+    recorded_location: RecordedLocation | None = None,
 ):
     for entry in args.files:
         dataset_name = entry
         if args.name is not None:
             dataset_name = args.name
-        unique_id = uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + entry).hex
+        recorded = recorded_location or RecordedLocation(
+            uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + entry).hex, 0, entry
+        )
+        unique_id = recorded.dataset_uuid
         ds_id = 0
 
         if args.remote_data:
@@ -810,9 +825,9 @@ def process_data(
             rep_id = add_replica_to_archive(
                 host_id,
                 dir_id,
-                0,
+                recorded.archive_id,
                 key_id,
-                entry,
+                recorded.name,
                 cur,
                 ds_id,
                 mt,
@@ -825,9 +840,9 @@ def process_data(
             rep_id = add_replica_to_archive(
                 host_id,
                 dir_id,
-                0,
+                recorded.archive_id,
                 key_id,
-                entry,
+                recorded.name,
                 cur,
                 ds_id,
                 mt,
@@ -860,9 +875,9 @@ def process_data(
             rep_id = add_replica_to_archive(
                 host_id,
                 dir_id,
-                0,
+                recorded.archive_id,
                 key_id,
-                entry,
+                recorded.name,
                 cur,
                 ds_id,
                 mt,
@@ -883,6 +898,8 @@ def process_text_files(
     key_id: int,
     dirpath: str,
     location: str,
+    *,
+    recorded_location: RecordedLocation | None = None,
 ):
     for entry in args.files:
         print(f"Process entry {entry}:")
@@ -892,15 +909,23 @@ def process_text_files(
         statres = stat(entry)
         ct = statres.st_mtime_ns
         filesize = statres.st_size
-        unique_id = uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + entry).hex
+        replica_name = relpath(entry, location) if Path(entry).is_absolute() else entry
+        recorded = recorded_location or RecordedLocation(
+            uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + entry).hex, 0, replica_name
+        )
         compression, length = inspect_text_storage(entry)
         if args.name is None and compression != "none":
             dataset = text_dataset_name(dataset)
-        ds_id = add_dataset_to_archive(dataset, cur, unique_id, "TEXT", ct)
-        replica_name = relpath(entry, location) if Path(entry).is_absolute() else entry
-        rep_id = add_replica_to_archive(host_id, dir_id, 0, key_id, replica_name, cur, ds_id, ct, filesize, indent="  ")
+        ds_id = add_dataset_to_archive(dataset, cur, recorded.dataset_uuid, "TEXT", ct)
+        rep_id = add_replica_to_archive(
+            host_id, dir_id, recorded.archive_id, key_id, recorded.name, cur, ds_id, ct, filesize, indent="  "
+        )
         ensure_text_storage(cur.connection)
-        cur.execute("INSERT OR REPLACE INTO text_storage VALUES (?, ?, ?)", (rep_id, compression, length))
+        cur.execute(
+            "INSERT INTO text_storage VALUES (?, ?, ?) ON CONFLICT(replicaid) DO UPDATE "
+            "SET compression=excluded.compression, lenorig=excluded.lenorig",
+            (rep_id, compression, length),
+        )
         if args.store:
             filename_as_recorded = str(getattr(args, "filename_as_recorded", "") or basename(entry))
             add_file_to_archive(args, entry, cur, rep_id, ct, filename_as_recorded, compress=compression == "none")
@@ -914,6 +939,8 @@ def process_image(
     key_id: int,
     dirpath: str,
     location: str,
+    *,
+    recorded_location: RecordedLocation | None = None,
 ):
     dataset = args.file
     if args.name is not None:
@@ -923,20 +950,22 @@ def process_image(
     statres = stat(args.file)
     mt = statres.st_mtime_ns
     filesize = statres.st_size
-    unique_id = uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + args.file).hex
+    recorded = recorded_location or RecordedLocation(
+        uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + args.file).hex, 0, args.file
+    )
     if verbose:
         print(f"Process image {location}/{args.file}")
 
     img = Image.open(args.file)
     imgres = img.size
 
-    ds_id = add_dataset_to_archive(dataset, cur, unique_id, "IMAGE", mt, indent="  ", verbose=verbose)
+    ds_id = add_dataset_to_archive(dataset, cur, recorded.dataset_uuid, "IMAGE", mt, indent="  ", verbose=verbose)
     rep_id = add_replica_to_archive(
         host_id,
         dir_id,
-        0,
+        recorded.archive_id,
         key_id,
-        args.file,
+        recorded.name,
         cur,
         ds_id,
         mt,
