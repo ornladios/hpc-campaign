@@ -548,3 +548,10 @@ caller changes. ``Manager.tar()`` runs compaction after a successful import by
 default; use ``vacuum=False`` to defer it during repeated imports. Compaction
 preserves history and does not seal the uncompressed tail. A compaction failure
 after import does not undo the committed import.
+
+TAR ingestion reads text and images directly from seekable member streams.
+Compressed text is validated incrementally; only embedded content is retained
+in memory. HDF5 metadata is copied from its member stream into an in-memory
+HDF5 file, using the same small-dataset and attribute rules as ordinary ingestion.
+BP5 uses a temporary directory for its metadata files because the ADIOS2 reader
+requires a filesystem path; large ``data.*`` members are left in the TAR.

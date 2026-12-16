@@ -5,6 +5,7 @@ import json
 import re
 import tarfile
 import uuid
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -37,7 +38,7 @@ def assert_final_tar_history(manager, tar):
 
 @pytest.mark.parametrize("kind", ["text", "compressed", "image"])
 @pytest.mark.parametrize("embedded", [False, True])
-def test_tar_history_records_final_location(tmp_path, kind, embedded):
+def test_tar_history_records_final_location(tmp_path, monkeypatch, kind, embedded):
     import zstandard  # pylint: disable=import-outside-toplevel
 
     name, data = "molecule/note.txt", b"final location only\n"
@@ -58,6 +59,11 @@ def test_tar_history_records_final_location(tmp_path, kind, embedded):
     create_tar_index(str(tar), str(index))
     if embedded:
         index.write_text(index.read_text().rstrip() + ",embed\n")
+
+    def no_staging(*args, **kwargs):
+        raise AssertionError("Text and images must not use filesystem staging")
+
+    monkeypatch.setattr("hpc_campaign.tar_import.tempfile.TemporaryDirectory", no_staging)
     manager = Manager(str(tmp_path / "history.aca"), campaign_store=str(tmp_path))
     try:
         manager.tar(tar, index, host="storage", directory="/final/location", protocol="https")
@@ -138,7 +144,7 @@ def test_tar_import(tmp_path):
         manager.close()
 
 
-def test_tar_data(tmp_path):
+def test_tar_data(tmp_path, monkeypatch):
     import adios2  # pylint: disable=import-outside-toplevel
     import h5py  # pylint: disable=import-outside-toplevel
     import numpy as np  # pylint: disable=import-outside-toplevel
@@ -152,15 +158,37 @@ def test_tar_data(tmp_path):
     tar = tmp_path / "data.tar"
     with tarfile.open(tar, "w") as archive:
         archive.add(bp, arcname="run.bp")
+        archive.add(bp, arcname="second.bp")
         archive.add(hdf, arcname="run.h5")
+    import tempfile
+
+    staging_calls = []
+    original_temporary = tempfile.TemporaryDirectory
+
+    def shared_staging(*args, **kwargs):
+        directory = original_temporary(*args, **kwargs)
+        staging_calls.append(directory.name)
+        return directory
+
+    monkeypatch.setattr("hpc_campaign.tar_import.tempfile.TemporaryDirectory", shared_staging)
+    original_extract = tarfile.TarFile.extractfile
+
+    def metadata_only(archive, member):
+        assert not Path(member.name).name.startswith("data.")
+        return original_extract(archive, member)
+
+    monkeypatch.setattr(tarfile.TarFile, "extractfile", metadata_only)
     manager = Manager(str(tmp_path / "data.aca"), campaign_store=str(tmp_path))
     try:
         manager.tar(tar)
         assert {tuple(row) for row in manager.cur.execute("SELECT name, fileformat FROM dataset")} == {
             ("run.bp", "ADIOS"),
+            ("second.bp", "ADIOS"),
             ("run.h5", "HDF5"),
         }
-        assert manager.cur.execute("SELECT count(*) FROM replica WHERE archiveid>0").fetchone()[0] == 2
+        assert manager.cur.execute("SELECT count(*) FROM replica WHERE archiveid>0").fetchone()[0] == 3
+        assert len(staging_calls) == 1
+        assert not Path(staging_calls[0]).exists()
         assert manager.cur.execute("SELECT count(*) FROM archiveidx").fetchone()[0] > 2
         assert_final_tar_history(manager, tar)
     finally:
@@ -206,3 +234,25 @@ def test_index_tar_json(tmp_path, embedded, compressed):
         assert values == {"Name": "molecule", "Mass": 42.5}
     finally:
         index.close()
+
+
+@pytest.mark.parametrize("payload", [b"", b"hello"])
+def test_embed_epoch_text_without_staging(tmp_path, payload):
+    import zlib
+
+    tar = tmp_path / "epoch.tar"
+    with tarfile.open(tar, "w") as archive:
+        member = tarfile.TarInfo("empty.txt")
+        member.size = len(payload)
+        archive.addfile(member, io.BytesIO(payload))
+    idx = tmp_path / "epoch.idx"
+    create_tar_index(str(tar), str(idx))
+    idx.write_text(idx.read_text().rstrip() + ",embed\n")
+    manager = Manager(str(tmp_path / "epoch.aca"), campaign_store=str(tmp_path))
+    try:
+        manager.tar(tar, idx)
+        data, timestamp = manager.con.execute("SELECT data,modtime FROM file").fetchone()
+        assert zlib.decompress(data) == payload
+        assert timestamp == 0
+    finally:
+        manager.close()

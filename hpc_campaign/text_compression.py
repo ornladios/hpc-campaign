@@ -9,7 +9,7 @@ from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 from socket import getfqdn, gethostname
-from typing import Any
+from typing import Any, BinaryIO
 
 import lz4.frame  # type: ignore[import-untyped]
 import zstandard
@@ -146,34 +146,40 @@ def text_dataset_name(filename: str) -> str:
 
 def inspect_text_storage(filename: str) -> tuple[str, int]:
     """Validate a compressed stream and count decoded bytes without retaining them."""
+    with open(filename, "rb") as source:
+        return inspect_text_stream(source, filename)
+
+
+def inspect_text_stream(source: BinaryIO, filename: str) -> tuple[str, int]:
+    """Validate a seekable source without staging it on the filesystem."""
     suffix = Path(filename).suffix.lower()
     codec = TEXT_COMPRESSION_SUFFIXES.get(suffix)
     if codec is None:
-        return "none", Path(filename).stat().st_size
+        source.seek(0, 2)
+        return "none", source.tell()
     decoded: Any
-    with open(filename, "rb") as source:
-        if codec == "zstd":
-            decoder = zstandard.ZstdDecompressor().decompressobj()
-            length = 0
-            while block := source.read(4096):
-                while block:
-                    if decoder.eof:
-                        decoder = zstandard.ZstdDecompressor().decompressobj()
-                    length += len(decoder.decompress(block))
-                    block = decoder.unused_data
-            if not decoder.eof:
-                raise EOFError("Incomplete zstd text stream")
-            return codec, length
-        if codec == "gzip":
-            decoded = gzip.GzipFile(fileobj=source)
-        elif codec == "xz":
-            decoded = lzma.LZMAFile(source)
-        elif codec == "bzip2":
-            decoded = bz2.BZ2File(source)
-        else:
-            decoded = lz4.frame.open(source, "rb")
+    if codec == "zstd":
+        decoder = zstandard.ZstdDecompressor().decompressobj()
         length = 0
-        with decoded:
-            while block := decoded.read(1024 * 1024):
-                length += len(block)
+        while block := source.read(4096):
+            while block:
+                if decoder.eof:
+                    decoder = zstandard.ZstdDecompressor().decompressobj()
+                length += len(decoder.decompress(block))
+                block = decoder.unused_data
+        if not decoder.eof:
+            raise EOFError("Incomplete zstd text stream")
+        return codec, length
+    if codec == "gzip":
+        decoded = gzip.GzipFile(fileobj=source)
+    elif codec == "xz":
+        decoded = lzma.LZMAFile(source)
+    elif codec == "bzip2":
+        decoded = bz2.BZ2File(source)
+    else:
+        decoded = lz4.frame.open(source, "rb")
+    length = 0
+    with decoded:
+        while block := decoded.read(1024 * 1024):
+            length += len(block)
     return codec, length

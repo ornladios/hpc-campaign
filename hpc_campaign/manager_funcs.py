@@ -209,12 +209,12 @@ def add_file_to_archive(
     mt: float = 0.0,
     filename_as_recorded: str = "",
     compress: bool = True,
-    content: bytes = bytes(),
+    content: bytes | None = None,
     indent: str = "",
 ):
     if compress:
         compressed = 1
-        if content:
+        if content is not None:
             compressed_data, len_orig, len_compressed, checksum = compress_bytes(content)
         else:
             try:
@@ -226,7 +226,7 @@ def add_file_to_archive(
                 return
     else:
         compressed = 0
-        if content:
+        if content is not None:
             compressed_data = content
         else:
             try:
@@ -241,7 +241,7 @@ def add_file_to_archive(
 
     encrypted_data = encrypt_buffer(args, compressed_data)
 
-    if mt == 0.0:
+    if mt == 0.0 and content is None:
         statres = stat(filename)
         mt = statres.st_mtime_ns
 
