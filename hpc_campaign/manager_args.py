@@ -370,7 +370,7 @@ will be pointing to specific offsets in the TAR file.
         parsers["add-archival-storage"] = parser_addarchive
         parser_addarchive.add_argument(
             "system",
-            choices=["Kronos", "HPSS", "fs", "https", "S3"],
+            choices=["Kronos", "HPSS", "fs", "https", "S3", "globus"],
             help="Name of archival system of this location",
         )
         parser_addarchive.add_argument("host", help="Archival host's name", type=str)

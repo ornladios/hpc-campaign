@@ -1805,8 +1805,10 @@ def archive_idx(
 
 def check_archival_storage_system_name(system: str):
     s = system.lower()
-    if s not in ("https", "http", "ftp", "s3", "kronos", "hpss", "fs"):
-        raise ValueError("Archival storage system/protocol must be one of:Kronos, HPSS, HTTPS, S3, HTTP, FTP")
+    if s not in ("https", "http", "ftp", "s3", "kronos", "hpss", "fs", "globus"):
+        raise ValueError(
+            "Archival storage system/protocol must be one of: Kronos, HPSS, fs, HTTPS, S3, HTTP, FTP, Globus"
+        )
 
 
 def add_archival_storage(
@@ -1814,8 +1816,19 @@ def add_archival_storage(
 ) -> tuple[int, int, int]:
     """return tuple [hostid, directoryid, archiveid]"""
     protocol = args.system.lower()
-    if protocol not in ("https", "http", "ftp", "s3"):
+    if protocol not in ("https", "http", "ftp", "s3", "globus"):
         protocol = ""
+    if protocol == "globus":
+        if args.tarfilename or args.tarfileidx:
+            raise ValueError("Globus locations must reference individual objects or BP5 directories")
+        args.host = str(uuid.UUID(args.host))
+        args.longhostname = args.host
+        args.system = protocol
+        if not args.directory.startswith("/") or {"..", "."}.intersection(args.directory.split("/")):
+            raise ValueError("Globus storage requires an absolute collection path")
+        host_row = cur.execute("select default_protocol from host where hostname = ?", (args.host,)).fetchone()
+        if host_row is not None and host_row[0] != protocol:
+            raise ValueError(f"Campaign host {args.host} is already registered with a different protocol")
 
     print(f"Add archival storage host = {args.host}, directory = {args.directory}, archive system {args.system}")
     print(f"                     tarfile = {args.tarfilename} taridx = {args.tarfileidx}")

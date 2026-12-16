@@ -4,6 +4,7 @@ Usage on command-line
 The Python command `hpc_campaign` is the entry point to all commands:
 
 * **connector** Launches a service that can make SSH tunnels on demand to remote hosts
+* **globus** Prepare collection access for ADIOS2. See :ref:`Globus campaign workflow <globus-campaign-workflow>`.
 * **genkey**  Generates/validates keys used for encrypting datasets in the campaign archive
 * **ls**  Lists the available campaign archives, all or those that matches an expression
 * **rm**  Remove campaign archives, those that matches an expression

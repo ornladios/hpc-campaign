@@ -139,6 +139,8 @@ Use `~/.config/hpc-campaign/hosts.yaml` to specify these access settings. ADIOS 
 
 - HTTPS: standard https services will work out of the box, but if you need to point to a certificate authority or change the default port, you can set it up here too. 
 
+- GLOBUS: Globus endpoints can be used to access data on Globus Connect servers. Public datasets can be accessed without credentials, but private datasets require a Globus account and a Globus Connect server running on the remote resource. For that use `hpc_campaign globus login <collection UUID>` to log in to your Globus account and set up the credentials.
+
 
 .. code-block:: bash
 
@@ -198,4 +200,8 @@ Use `~/.config/hpc-campaign/hosts.yaml` to specify these access settings. ADIOS 
             endpoint: https://127.0.0.1:8443
             ca_file: ~/.config/hpc-campaign/certs/docker-https-ca.crt
             verbose: 0
-            
+
+    57618e0a-2c99-45ff-9694-24141b92fa17:  # ORNL Constellation UUID
+        globus-https:
+            protocol: https
+            endpoint: https://g-e320e6.63720f.75bc.data.globus.org

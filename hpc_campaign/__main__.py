@@ -14,6 +14,7 @@ def arg_parse():
             "cache",
             "connector",
             "genkey",
+            "globus",
             "hdf5_metadata",
             "index",
             "ls",
