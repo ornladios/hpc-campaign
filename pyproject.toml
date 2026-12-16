@@ -35,6 +35,8 @@ classifiers = [
 requires-python = ">=3.11"
 dependencies = [
     "PyYAML >= 6",
+    "zstandard >= 0.22",
+    "lz4 >= 4",
     "paramiko >= 5.0.0, < 6",
     "cryptography >= 49.0.0",
     "PyNaCl >= 1.6.2",

@@ -538,3 +538,38 @@ Comparing the campaign archive size to the data it points to can be done by the 
 
   $ du -sh /path/to/adios-campaign-store/demoproject/test_campaign_001 info.aca
   127K     /path/to/adios-campaign-store/demoproject/test_campaign_001 info.aca
+
+Compacting a campaign
+--------------------
+
+``Manager.vacuum()`` compacts an existing archive and reclaims unused SQLite
+pages. It refuses to run inside an active transaction rather than committing
+caller changes. ``Manager.tar()`` runs compaction after a successful import by
+default; use ``vacuum=False`` to defer it during repeated imports. Compaction
+preserves history and does not seal the uncompressed tail. A compaction failure
+after import does not undo the committed import.
+
+TAR ingestion reads text and images directly from seekable member streams.
+Compressed text is validated incrementally; only embedded content is retained
+in memory. HDF5 metadata is copied from its member stream into an in-memory
+HDF5 file, using the same small-dataset and attribute rules as ordinary ingestion.
+BP5 uses a temporary directory for its metadata files because the ADIOS2 reader
+requires a filesystem path; large ``data.*`` members are left in the TAR.
+
+Publication archives without history (ACA 0.8)
+--------------------------------------------
+
+``Manager(path, no_history=True)`` creates a publication archive without history
+blocks, operation indexes or merge identities. Later ``Manager(path)`` instances
+honor the stored mode, so ordinary ingestion, edits, deletion, indexing and
+reading continue without recording history. ``manager.history_enabled`` reports
+the persisted mode. Merge previews and merges reject publication sources and
+destinations. Ordinary archives still record history by default.
+
+``manager.remove_history(confirm=True)`` permanently converts an existing ACA 0.8
+archive and vacuums it. Explicit confirmation is required; the API never prompts.
+Conversion refuses pending transactions and rolls back if history removal fails.
+After conversion commits, a vacuum failure can be handled by retrying
+``manager.vacuum()``. Application data, campaign identity, and provenance remain
+intact. Removed history cannot be recovered and merging cannot be re-enabled.
+``no_history=True`` refuses to silently convert an existing normal archive.

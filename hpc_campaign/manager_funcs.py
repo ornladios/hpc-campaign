@@ -19,10 +19,11 @@ import sys
 import tarfile
 import uuid
 import zlib
+from dataclasses import dataclass
 from hashlib import sha1
 from io import BytesIO
 from os import chdir, getcwd, remove, stat
-from os.path import basename, exists, isdir, join
+from os.path import basename, exists, isdir, join, relpath
 from pathlib import Path, PurePosixPath
 from socket import getfqdn
 from time import sleep, time_ns
@@ -32,10 +33,13 @@ import nacl.secret
 import nacl.utils
 from PIL import Image, UnidentifiedImageError
 
+from .campaign_mode import create_publication_mode
 from .config import ACA_VERSION
 from .hdf5_metadata import copy_hdf5_file_without_data, is_hdf5_dataset
+from .merge import ensure_text_storage
 from .prov_store import create_provenance_tables
 from .taridx import TARTYPES
+from .text_compression import inspect_text_storage, text_dataset_name
 from .utils import (
     CURRENT_TIME,
     get_folder_size,
@@ -206,12 +210,12 @@ def add_file_to_archive(
     mt: float = 0.0,
     filename_as_recorded: str = "",
     compress: bool = True,
-    content: bytes = bytes(),
+    content: bytes | None = None,
     indent: str = "",
 ):
     if compress:
         compressed = 1
-        if content:
+        if content is not None:
             compressed_data, len_orig, len_compressed, checksum = compress_bytes(content)
         else:
             try:
@@ -223,7 +227,7 @@ def add_file_to_archive(
                 return
     else:
         compressed = 0
-        if content:
+        if content is not None:
             compressed_data = content
         else:
             try:
@@ -238,7 +242,7 @@ def add_file_to_archive(
 
     encrypted_data = encrypt_buffer(args, compressed_data)
 
-    if mt == 0.0:
+    if mt == 0.0 and content is None:
         statres = stat(filename)
         mt = statres.st_mtime_ns
 
@@ -475,6 +479,9 @@ def ensure_visualization_tables(cur: sqlite3.Cursor, con: sqlite3.Connection, co
         + " (visid INT, item_order INT, item_type TEXT, item_uuid TEXT, metadata TEXT, "
         + "PRIMARY KEY (visid, item_order))",
     )
+    from .merge import ensure_visualization_file  # pylint: disable=import-outside-toplevel
+
+    ensure_visualization_file(con)
     if commit:
         sql_commit(con)
 
@@ -773,6 +780,15 @@ def add_visualization_sequence(  # pylint: disable=too-many-statements
     return visid
 
 
+@dataclass(frozen=True)
+class RecordedLocation:
+    """Final dataset identity and replica location, independent of reader input paths."""
+
+    dataset_uuid: str
+    archive_id: int
+    name: str
+
+
 def process_data(
     args: argparse.Namespace,
     cur: sqlite3.Cursor,
@@ -781,12 +797,17 @@ def process_data(
     key_id: int,
     dirpath: str,
     location: str,
+    *,
+    recorded_location: RecordedLocation | None = None,
 ):
     for entry in args.files:
         dataset_name = entry
         if args.name is not None:
             dataset_name = args.name
-        unique_id = uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + entry).hex
+        recorded = recorded_location or RecordedLocation(
+            uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + entry).hex, 0, entry
+        )
+        unique_id = recorded.dataset_uuid
         ds_id = 0
 
         if args.remote_data:
@@ -805,9 +826,9 @@ def process_data(
             rep_id = add_replica_to_archive(
                 host_id,
                 dir_id,
-                0,
+                recorded.archive_id,
                 key_id,
-                entry,
+                recorded.name,
                 cur,
                 ds_id,
                 mt,
@@ -820,9 +841,9 @@ def process_data(
             rep_id = add_replica_to_archive(
                 host_id,
                 dir_id,
-                0,
+                recorded.archive_id,
                 key_id,
-                entry,
+                recorded.name,
                 cur,
                 ds_id,
                 mt,
@@ -855,9 +876,9 @@ def process_data(
             rep_id = add_replica_to_archive(
                 host_id,
                 dir_id,
-                0,
+                recorded.archive_id,
                 key_id,
-                entry,
+                recorded.name,
                 cur,
                 ds_id,
                 mt,
@@ -878,6 +899,8 @@ def process_text_files(
     key_id: int,
     dirpath: str,
     location: str,
+    *,
+    recorded_location: RecordedLocation | None = None,
 ):
     for entry in args.files:
         print(f"Process entry {entry}:")
@@ -887,12 +910,26 @@ def process_text_files(
         statres = stat(entry)
         ct = statres.st_mtime_ns
         filesize = statres.st_size
-        unique_id = uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + entry).hex
-        ds_id = add_dataset_to_archive(dataset, cur, unique_id, "TEXT", ct)
-        rep_id = add_replica_to_archive(host_id, dir_id, 0, key_id, entry, cur, ds_id, ct, filesize, indent="  ")
+        replica_name = relpath(entry, location) if Path(entry).is_absolute() else entry
+        recorded = recorded_location or RecordedLocation(
+            uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + entry).hex, 0, replica_name
+        )
+        compression, length = inspect_text_storage(entry)
+        if args.name is None and compression != "none":
+            dataset = text_dataset_name(dataset)
+        ds_id = add_dataset_to_archive(dataset, cur, recorded.dataset_uuid, "TEXT", ct)
+        rep_id = add_replica_to_archive(
+            host_id, dir_id, recorded.archive_id, key_id, recorded.name, cur, ds_id, ct, filesize, indent="  "
+        )
+        ensure_text_storage(cur.connection)
+        cur.execute(
+            "INSERT INTO text_storage VALUES (?, ?, ?) ON CONFLICT(replicaid) DO UPDATE "
+            "SET compression=excluded.compression, lenorig=excluded.lenorig",
+            (rep_id, compression, length),
+        )
         if args.store:
             filename_as_recorded = str(getattr(args, "filename_as_recorded", "") or basename(entry))
-            add_file_to_archive(args, entry, cur, rep_id, ct, filename_as_recorded)
+            add_file_to_archive(args, entry, cur, rep_id, ct, filename_as_recorded, compress=compression == "none")
 
 
 def process_image(
@@ -903,6 +940,8 @@ def process_image(
     key_id: int,
     dirpath: str,
     location: str,
+    *,
+    recorded_location: RecordedLocation | None = None,
 ):
     dataset = args.file
     if args.name is not None:
@@ -912,20 +951,22 @@ def process_image(
     statres = stat(args.file)
     mt = statres.st_mtime_ns
     filesize = statres.st_size
-    unique_id = uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + args.file).hex
+    recorded = recorded_location or RecordedLocation(
+        uuid.uuid3(uuid.NAMESPACE_URL, location + "/" + args.file).hex, 0, args.file
+    )
     if verbose:
         print(f"Process image {location}/{args.file}")
 
     img = Image.open(args.file)
     imgres = img.size
 
-    ds_id = add_dataset_to_archive(dataset, cur, unique_id, "IMAGE", mt, indent="  ", verbose=verbose)
+    ds_id = add_dataset_to_archive(dataset, cur, recorded.dataset_uuid, "IMAGE", mt, indent="  ", verbose=verbose)
     rep_id = add_replica_to_archive(
         host_id,
         dir_id,
-        0,
+        recorded.archive_id,
         key_id,
-        args.file,
+        recorded.name,
         cur,
         ds_id,
         mt,
@@ -1370,6 +1411,13 @@ def archive_dataset(
         indent=indent,
     )
 
+    if fileformat == "TEXT":
+        ensure_text_storage(con)
+        cur.execute(
+            "INSERT OR REPLACE INTO text_storage SELECT ?, compression, lenorig FROM text_storage WHERE replicaid=?",
+            (rep_id, orig_rep_id),
+        )
+
     # if replica has Resolution, copy that to new replica
     res = sql_execute(cur, f"select x, y from resolution where replicaid = {orig_rep_id}")
     rows = res.fetchall()
@@ -1710,9 +1758,9 @@ def archive_idx(
             break
 
         # print(f"{line_number}: {row}")
-        if len(row) != 5:
+        if len(row) not in (5, 6):
             print(
-                f"{indent}  Warning: Line {line_number} in {args.tarfileidx} does not have 5 elements. "
+                f"{indent}  Warning: Line {line_number} in {args.tarfileidx} does not have 5 or 6 elements. "
                 f"Found {len(row)}. Skip."
             )
             continue
@@ -1888,7 +1936,7 @@ def update(args: argparse.Namespace, cur: sqlite3.Cursor, con: sqlite3.Connectio
     sql_commit(con)
 
 
-def create_tables(campaign_file_name: str, con: sqlite3.Connection):
+def create_tables(campaign_file_name: str, con: sqlite3.Connection, *, history: bool = True):
     print(f"Create new archive {campaign_file_name}")
     cur = con.cursor()
     sql_execute(cur, "create table info(id TEXT, name TEXT, version TEXT, modtime INT)")
@@ -1951,6 +1999,7 @@ def create_tables(campaign_file_name: str, con: sqlite3.Connection):
     ensure_visualization_tables(cur, con)
     ensure_scalar_field_tables(cur, con)
     create_provenance_tables(cur)
+    ensure_text_storage(con)
     sql_execute(
         cur,
         "create table archiveidx"
@@ -1958,6 +2007,14 @@ def create_tables(campaign_file_name: str, con: sqlite3.Connection):
         + ", PRIMARY KEY (archiveid, replicaid, filename))",
     )
     sql_commit(con)
+    from .merge import initialize_connection, install_history  # pylint: disable=import-outside-toplevel
+
+    if history:
+        install_history(con)
+    else:
+        create_publication_mode(con)
+        initialize_connection(con)
+    con.commit()
     cur.close()
     while not exists(campaign_file_name):
         sleep(0.1)

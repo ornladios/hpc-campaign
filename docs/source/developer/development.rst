@@ -171,6 +171,27 @@ necessary only when the modified code is used by those services. If ADIOS2
 remote-server code changed, rebuild the SSH service as well as the client
 image.
 
+Compressed text reader tests
+----------------------------
+
+The published ADIOS2 wheel may not yet include compressed TEXT reading.
+``tests/test_compressed_text.py`` always tests ingestion and storage for all
+five codecs. Its reader tests probe gzip support once and skip with an explicit
+reason when a legacy reader returns the compressed bytes unchanged. Other
+unexpected probe results still fail the tests.
+
+To run the reader tests against a development ADIOS2 build, put that build's
+Python package directory on ``PYTHONPATH``. For example, with a Python 3.13
+build, run from the hpc-campaign checkout::
+
+   PYTHONPATH=/path/to/ADIOS2/build/lib/python3.13/site-packages:$PWD \
+   HPC_CAMPAIGN_REQUIRE_COMPRESSED_TEXT=1 \
+       python -m pytest tests/test_compressed_text.py -ra
+
+The environment variable requires compressed TEXT support: loading a legacy
+ADIOS2 build causes a failure instead of skips. Install the optional codec
+libraries before building ADIOS2 to exercise all five codecs.
+
 Commit the fix
 --------------
 

@@ -66,4 +66,6 @@ jobs:
         printf 'Campaign:\n  hostname: CIhost\n' > ~/.config/hpc-campaign/config.yaml
 
     - name: Run pytest on image
-      run: poetry run pytest
+      # The published ADIOS2 wheel can lag optional Campaign reader features.
+      # Show capability-based skips alongside failures in the CI summary.
+      run: poetry run pytest -ra

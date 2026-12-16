@@ -7,10 +7,29 @@ The Python command `hpc_campaign` is the entry point to all commands:
 * **genkey**  Generates/validates keys used for encrypting datasets in the campaign archive
 * **ls**  Lists the available campaign archives, all or those that matches an expression
 * **rm**  Remove campaign archives, those that matches an expression
+* **merge** Merge one or more compatible campaign forks into the final archive argument
 * **manager** The main command with many sub-commands to create/delete/update a campaign archive
 * **index** Builds and manages a Campaign Index (``.acx``) over campaign archives. See :ref:`campaign-index` for commands, options, and examples.
 * **taridx**  Creates an index from a TAR file that can be used to point to replicas on an archival storage
 * **cache** List/clear the content of the local cache
+
+Merging Campaign archives
+-------------------------
+
+.. code-block:: bash
+
+  hpc_campaign merge A B
+  hpc_campaign merge A B C
+  hpc_campaign merge A B C --dry-run
+
+The final argument is the destination; preceding arguments are read-only sources.
+An absent destination is created as an empty compatible fork before importing the
+sources. An existing destination keeps its own changes. The entire merge succeeds
+or leaves the destination unchanged. ``--dry-run`` also leaves an absent destination
+uncreated. All archives must share the campaign UUID and merge baseline (copies of
+a common ACA 0.8 archive). Independently created campaigns cannot be merged.
+Names gain ``.aca`` automatically and use the configured campaign store or
+``-s/--campaign_store``; use explicit ``./`` paths for the current directory.
 
 Creating a Campaign archive file
 --------------------------------
@@ -238,7 +257,42 @@ The optional options allow listing replicas, entries that have been deleted and 
 
 **9. text**
 
-Add one or more text files to the archive. If requested, text files are stored within the archive. In that case, zlib is used to compress the text file.
+Add one or more text files to the archive. If requested, text files are stored within the archive. In that case, zlib is used to compress ordinary text files.
+
+Files ending in ``.zst``, ``.zstd``, ``.gz``, ``.xz``, ``.bz2``, or ``.lz4`` are registered as ``TEXT`` datasets with per-replica compression metadata.
+The default dataset name omits the compression suffix, while replica filenames keep it.
+For example, ``smiles.txt``, ``smiles.txt.xz``, and ``smiles.txt.zst`` become three replicas of ``smiles.txt``.
+An explicitly supplied dataset name is used unchanged.
+Compressed binary container names keep their compression suffix, including TAR,
+CPIO, ar, ZIP, 7z, RAR, disk images (ISO, IMG, SquashFS), HDF5, NetCDF, ADIOS BP,
+NumPy, Parquet, Arrow, Feather, FITS, and ROOT files (for example, ``x.tar.gz``
+and ``x.h5.zst``). Suffix matching is case insensitive.
+They must contain text compressed with zstd, gzip, xz, bzip2, or LZ4 frames respectively. Existing compressed bytes are preserved,
+including when ``--store`` embeds them in the archive. Campaign and CampaignIndex
+readers decompress locally and expose the original text as a byte array; selections
+refer to uncompressed byte offsets. Reading a selection requires decoding the whole
+file. ADIOS2 requires the corresponding codec library: libzstd, zlib, liblzma, libbz2, or liblz4.
+
+Python ingestion requires ``zstandard >= 0.22`` and ``lz4 >= 4``; both are
+installed as hpc-campaign dependencies. They can also be installed explicitly::
+
+    python -m pip install 'zstandard>=0.22' 'lz4>=4'
+
+Gzip, xz, and bzip2 ingestion use Python's standard-library ``gzip``, ``lzma``,
+and ``bz2`` modules. To enable decoding in ADIOS2, install the codec development
+libraries (headers and libraries) before configuring and rebuilding ADIOS2:
+``zstd`` (libzstd), ``xz`` (liblzma), ``bzip2`` (libbz2), and ``lz4`` (liblz4).
+CMake detects these optional libraries automatically. Gzip decoding uses zlib,
+already required with SQLite3 by the Campaign engine. Command-line compressor
+programs are only needed for the optional interoperability tests.
+
+The optional ``text_storage`` table records ``replicaid`` (primary key),
+``compression`` (``none``, ``zstd``, ``gzip``, ``xz``, ``bzip2``, or ``lz4``), and ``lenorig`` (decoded bytes).
+Missing metadata means an uncompressed source. One TEXT dataset can have compressed
+and uncompressed replicas. ``replica.size`` remains the stored source size. The existing ``file.compression``
+flag continues to describe only the embedded blob's zlib wrapper. Existing archives
+without ``text_storage`` retain their ordinary TEXT behavior. Compression metadata
+participates in archive history and fork merges.
 
 .. note::
 
@@ -351,3 +405,33 @@ Comparing the campaign archive size to the data it points to can be done by the 
   $ du -sh /path/to/adios-campaign-store/demoproject/test_campaign_001 info.aca
   127K     /path/to/adios-campaign-store/demoproject/test_campaign_001 info.aca
 
+
+Compacting a campaign
+--------------------
+
+Run ``hpc_campaign manager collection.aca vacuum`` to reclaim unused SQLite
+pages and compact the archive. TAR imports run this automatically after a
+successful commit; pass ``--no-vacuum`` to defer compaction during repeated
+imports. Vacuum rewrites the database and requires temporary disk space and
+exclusive write access. It preserves all history, including the uncompressed
+tail. If compaction fails after a TAR import, the import is already committed;
+resolve the compaction error and run ``vacuum`` separately.
+
+Publication archives without history (ACA 0.8)
+--------------------------------------------
+
+Create a publication archive with
+``hpc_campaign manager --no-history publication.aca tar data.tar data.tar.idx``.
+The flag is a manager option before the subcommand. It applies to creation;
+subsequent edits honor the stored mode without repeating the flag. Such archives
+have no history or merge identities. Data, embedded metadata and provenance
+remain available, but merge previews and merges are rejected for sources and
+destinations, even when they are copies of the same publication archive.
+History remains enabled by default for ordinary archives.
+
+``hpc_campaign manager existing.aca remove-history`` permanently converts an
+existing ACA 0.8 archive to publication mode. It warns about lost history and
+merging, asks for confirmation (default: cancel), then removes history atomically
+and vacuums the file. Live application records and other archive copies are
+preserved. If vacuum fails, conversion is already committed and ``vacuum`` can
+be retried. The command cannot recover history or re-enable merging later.
