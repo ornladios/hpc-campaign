@@ -6,16 +6,22 @@ All writes use the caller's transaction, including dictionary allocation.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import uuid
 from typing import Any
+
+import zstandard
 
 HISTORY_COLUMNS = (
     "uuid writer sequence transaction_uuid timestamp_ns kind object_key entity_uuid "
     "action before_value after_value parents"
 ).split()
 DICTIONARY_TABLES = ("history_kind", "history_action", "history_transaction", "history_path", "history_role")
+BLOCK_TABLES = ("history_tail", "history_block", "history_tail_state")
+HISTORY_PROTOCOL = 3
+BLOCK_BYTES = 1024 * 1024
 ACTIONS = ("baseline", "insert", "update", "delete")
 
 
@@ -38,7 +44,7 @@ class HistoryStorage:
         self.con = con
 
     def create(self) -> None:
-        """Create protocol 2 tables without committing the enclosing transaction."""
+        """Create blocked history without committing the enclosing transaction."""
         statements = (
             "CREATE TABLE history_kind (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)",
             "CREATE TABLE history_action (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)",
@@ -51,18 +57,29 @@ class HistoryStorage:
             "REFERENCES history_kind(id), local_id INTEGER, uuid BLOB NOT NULL CHECK(length(uuid)=16), "
             "active INTEGER NOT NULL CHECK(active IN (0,1)), UNIQUE(kind, uuid))",
             "CREATE UNIQUE INDEX entity_active ON entity_identity(kind, local_id) WHERE active=1",
+            "CREATE TABLE history_block (id INTEGER PRIMARY KEY, codec TEXT NOT NULL CHECK(codec='zstd'), "
+            "version INTEGER NOT NULL CHECK(version=1), raw_size INTEGER NOT NULL CHECK(raw_size>0), "
+            "row_count INTEGER NOT NULL CHECK(row_count>0), sha256 BLOB NOT NULL CHECK(length(sha256)=32), "
+            "data BLOB NOT NULL)",
             "CREATE TABLE change_log (opid INTEGER PRIMARY KEY, uuid BLOB NOT NULL UNIQUE CHECK(length(uuid)=16), "
+            "block_id INTEGER REFERENCES history_block(id), block_position INTEGER, "
+            "CHECK((block_id IS NULL AND block_position IS NULL) OR "
+            "(block_id IS NOT NULL AND block_position IS NOT NULL AND block_position>=0)))",
+            "CREATE TABLE history_tail (opid INTEGER PRIMARY KEY REFERENCES change_log(opid), "
             "transaction_id INTEGER NOT NULL REFERENCES history_transaction(id), sequence INTEGER NOT NULL, "
             "timestamp_ns INTEGER NOT NULL, entity_id INTEGER NOT NULL REFERENCES entity_identity(entityid), "
             "object_key TEXT, action INTEGER NOT NULL REFERENCES history_action(id), "
             "before_value TEXT NOT NULL, after_value TEXT NOT NULL, "
             "parents BLOB NOT NULL CHECK(length(parents)%16=0))",
+            "CREATE TABLE history_tail_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+            "byte_count INTEGER NOT NULL CHECK(byte_count>=0))",
             "CREATE TABLE merge_head (uuid BLOB PRIMARY KEY CHECK(length(uuid)=16)) WITHOUT ROWID",
         )
         for statement in statements:
             self.con.execute(statement)
         for code, action in enumerate(ACTIONS):
             self.con.execute("INSERT OR IGNORE INTO history_action VALUES (?,?)", (code, action))
+        self.con.execute("INSERT INTO history_tail_state VALUES (1,0)")
 
     def kind_id(self, kind: str) -> int:
         row = self.con.execute("SELECT id FROM history_kind WHERE name=?", (kind,)).fetchone()
@@ -201,22 +218,112 @@ class HistoryStorage:
         object_key = operation["object_key"]
         if object_key == operation["entity_uuid"]:
             object_key = None
-        self.con.execute(
-            "INSERT INTO change_log(uuid,transaction_id,sequence,timestamp_ns,entity_id,object_key,action,"
-            "before_value,after_value,parents) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (
-                uuid_bytes(operation["uuid"]),
-                tx_id,
-                operation["sequence"],
-                operation["timestamp_ns"],
-                entity[0],
-                object_key,
-                ACTIONS.index(operation["action"]),
-                self.encode_value(operation["before_value"]),
-                self.encode_value(operation["after_value"]),
-                b"".join(uuid_bytes(p) for p in json.loads(operation["parents"])),
-            ),
+        opid = self.con.execute(
+            "INSERT INTO change_log(uuid) VALUES (?) RETURNING opid", (uuid_bytes(operation["uuid"]),)
+        ).fetchone()[0]
+        values = (
+            opid,
+            tx_id,
+            operation["sequence"],
+            operation["timestamp_ns"],
+            entity[0],
+            object_key,
+            ACTIONS.index(operation["action"]),
+            self.encode_value(operation["before_value"]),
+            self.encode_value(operation["after_value"]),
+            b"".join(uuid_bytes(p) for p in json.loads(operation["parents"])),
         )
+        self.con.execute("INSERT INTO history_tail VALUES (?,?,?,?,?,?,?,?,?,?)", values)
+        size = len(canonical(self._pack_row(values)).encode("utf-8")) + 1
+        total = self.con.execute(
+            "UPDATE history_tail_state SET byte_count=byte_count+? WHERE singleton=1 RETURNING byte_count", (size,)
+        ).fetchone()[0]
+        if total >= BLOCK_BYTES:
+            # Capture runs inside an application SQL statement: its rollback protects
+            # all writes here. Merge/baseline callers own an enclosing transaction.
+            self._seal()
+
+    @staticmethod
+    def _pack_row(row: tuple) -> list:
+        return [*row[:-1], row[-1].hex()]
+
+    def seal(self) -> None:
+        """Seal a partial tail atomically, without committing the caller's transaction."""
+        self.con.execute("SAVEPOINT aca_history_seal")
+        try:
+            self._seal()
+            self.con.execute("RELEASE aca_history_seal")
+        except BaseException:
+            self.con.execute("ROLLBACK TO aca_history_seal")
+            self.con.execute("RELEASE aca_history_seal")
+            raise
+
+    def _seal(self) -> None:
+        rows = self.con.execute("SELECT * FROM history_tail ORDER BY opid").fetchall()
+        if not rows:
+            return
+        raw = canonical([self._pack_row(tuple(row)) for row in rows]).encode("utf-8")
+        data = zstandard.ZstdCompressor(level=3, write_checksum=True).compress(raw)
+        block = self.con.execute(
+            "INSERT INTO history_block(codec,version,raw_size,row_count,sha256,data) "
+            "VALUES ('zstd',1,?,?,?,?) RETURNING id",
+            (len(raw), len(rows), hashlib.sha256(raw).digest(), data),
+        ).fetchone()[0]
+        self.con.executemany(
+            "UPDATE change_log SET block_id=?,block_position=? WHERE opid=?",
+            [(block, position, row[0]) for position, row in enumerate(rows)],
+        )
+        self.con.execute("DELETE FROM history_tail")
+        self.con.execute("UPDATE history_tail_state SET byte_count=0 WHERE singleton=1")
+
+    def clear(self) -> None:
+        """Remove operations and blocks in a caller-owned replay transaction."""
+        for table in ("history_tail", "change_log", "history_block"):
+            self.con.execute(f"DELETE FROM {table}")
+        self.con.execute("UPDATE history_tail_state SET byte_count=0 WHERE singleton=1")
+
+    # pylint: disable=too-many-locals
+    def _stored_rows(self):
+        index = {
+            r[0]: tuple(r[1:]) for r in self.con.execute("SELECT opid,uuid,block_id,block_position FROM change_log")
+        }
+        seen = set()
+        for block_id, codec, version, raw_size, count, digest, data in self.con.execute(
+            "SELECT * FROM history_block ORDER BY id"
+        ):
+            if codec != "zstd" or version != 1:
+                raise ValueError("Unsupported history block encoding")
+            try:
+                raw = zstandard.ZstdDecompressor().decompress(data, max_output_size=raw_size)
+            except zstandard.ZstdError as exc:
+                raise ValueError("Invalid compressed history block") from exc
+            if len(raw) != raw_size or hashlib.sha256(raw).digest() != digest:
+                raise ValueError("History block digest or size mismatch")
+            rows = json.loads(raw)
+            if not isinstance(rows, list) or len(rows) != count:
+                raise ValueError("History block row count mismatch")
+            for position, row in enumerate(rows):
+                if not isinstance(row, list) or len(row) != 10:
+                    raise ValueError("Invalid history block row")
+                opid = row[0]
+                op_uuid, owner, ordinal = index[opid]
+                if opid in seen or (owner, ordinal) != (block_id, position):
+                    raise ValueError("History block operation index mismatch")
+                seen.add(opid)
+                yield (opid, op_uuid, *row[1:-1], bytes.fromhex(row[-1]))
+        tail_bytes = 0
+        for row in self.con.execute("SELECT * FROM history_tail ORDER BY opid"):
+            opid = row[0]
+            op_uuid, owner, ordinal = index[opid]
+            if opid in seen or owner is not None or ordinal is not None:
+                raise ValueError("History tail operation index mismatch")
+            seen.add(opid)
+            tail_bytes += len(canonical(self._pack_row(tuple(row))).encode("utf-8")) + 1
+            yield (opid, op_uuid, *tuple(row)[1:])
+        if seen != index.keys():
+            raise ValueError("Missing history operation payload")
+        if tail_bytes != self.con.execute("SELECT byte_count FROM history_tail_state WHERE singleton=1").fetchone()[0]:
+            raise ValueError("History tail byte count mismatch")
 
     # pylint: disable=too-many-locals
     def records(self) -> dict[str, dict]:
@@ -234,7 +341,7 @@ class HistoryStorage:
         roles = {r[0]: (r[1], r[2]) for r in self.con.execute("SELECT id,value,uses_stem FROM history_role")}
         actions = dict(self.con.execute("SELECT id,name FROM history_action").fetchall())
         result = {}
-        for r in self.con.execute("SELECT * FROM change_log ORDER BY opid"):
+        for r in self._stored_rows():
             _, op_uuid, tx_id, sequence, timestamp, entity_id, key, action, before, after, parents = r
             kind, entity_uuid = entities[entity_id]
             tx_uuid, writer = transactions[tx_id]

@@ -19,7 +19,7 @@ from pathlib import Path
 from time import time_ns
 from typing import Any, Callable
 
-from .history_storage import DICTIONARY_TABLES, HISTORY_COLUMNS, HistoryStorage
+from .history_storage import BLOCK_TABLES, DICTIONARY_TABLES, HISTORY_COLUMNS, HISTORY_PROTOCOL, HistoryStorage
 from .utils import get_path, set_default_args_from_config
 
 # Dependency order; every local integer reference is declared here.
@@ -117,6 +117,7 @@ def _check_schema(con: sqlite3.Connection) -> None:
     allowed = (
         set(REFERENCES)
         | set(DICTIONARY_TABLES)
+        | set(BLOCK_TABLES)
         | {
             "info",
             "campaign_identity",
@@ -169,7 +170,7 @@ def initialize_connection(con: sqlite3.Connection) -> Callable[[bool], None]:
     control is for internal reconstruction only; SQL cannot disable capture.
     """
     if con.execute("SELECT 1 FROM sqlite_master WHERE name='merge_meta'").fetchone():
-        if con.execute("SELECT protocol FROM merge_meta").fetchone()[0] != 2:
+        if con.execute("SELECT protocol FROM merge_meta").fetchone()[0] != HISTORY_PROTOCOL:
             raise MergeError("Unsupported merge protocol; rebuild experimental ACA 0.8 archives with current tools")
     storage = HistoryStorage(con)
     writer = str(uuid.uuid4())
@@ -259,7 +260,7 @@ def install_history(con: sqlite3.Connection) -> None:
     _check_schema(con)
     initialize_connection(con)
     con.execute("CREATE TABLE merge_meta (baseline TEXT PRIMARY KEY, protocol INTEGER NOT NULL)")
-    con.execute("INSERT INTO merge_meta VALUES (?, 2)", (str(uuid.uuid4()),))
+    con.execute("INSERT INTO merge_meta VALUES (?, ?)", (str(uuid.uuid4()), HISTORY_PROTOCOL))
     storage = HistoryStorage(con)
     storage.create()
     # Allocate every identity before encoding references, including forward refs.
@@ -468,7 +469,7 @@ def _check_format(con: sqlite3.Connection) -> tuple:
             raise MergeError("Merge requires ACA 0.8; upgrade once before copying")
         meta = tuple(con.execute("SELECT baseline, protocol FROM merge_meta").fetchone())
         campaign = con.execute("SELECT uuid FROM campaign_identity").fetchone()[0]
-        if meta[1] != 2:
+        if meta[1] != HISTORY_PROTOCOL:
             raise MergeError("Unsupported merge protocol; rebuild experimental ACA 0.8 archives with current tools")
         _check_schema(con)
         return campaign, meta
@@ -584,6 +585,10 @@ def _merge_snapshot(destination: sqlite3.Connection, origin: sqlite3.Connection,
     conflicts = set()
     for key, operation in remote_state.items():
         previous = chosen.get(key)
+        if previous is not None and previous["uuid"] == operation["uuid"]:
+            # Shared operations already passed content equality checks. Walking
+            # their ancestry individually makes large, mostly shared forks quadratic.
+            continue
         if previous is None or previous["uuid"] in _ancestors(combined, operation["uuid"]):
             chosen[key] = operation
         elif operation["uuid"] not in _ancestors(combined, previous["uuid"]):
@@ -664,7 +669,8 @@ def _empty_fork(destination: sqlite3.Connection, source: Path) -> None:
             if table in {"text_storage", "visualization_file"} and not _columns(destination, table):
                 continue
             destination.execute(f'DELETE FROM "{table}"')
-        for table in ("change_log", "merge_head", "entity_identity"):
+        HistoryStorage(destination).clear()
+        for table in ("merge_head", "entity_identity"):
             destination.execute(f'DELETE FROM "{table}"')
         destination.commit()
     finally:

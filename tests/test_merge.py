@@ -13,10 +13,16 @@ import pytest
 from PIL import Image
 from prov.model import Namespace, ProvDocument
 
-from hpc_campaign.history_storage import DICTIONARY_TABLES, HistoryStorage
+from hpc_campaign.history_storage import BLOCK_TABLES, DICTIONARY_TABLES, HistoryStorage
 from hpc_campaign.manager import Manager
 from hpc_campaign.merge import MergeError, _check_schema, _history, _state, initialize_connection
 from hpc_campaign.prov_store import canonical_prov_json
+
+
+@pytest.fixture(params=[1024 * 1024, 256], autouse=True)
+def history_block_size(request, monkeypatch):
+    """Run every fork regression with tails and with frequent automatic sealing."""
+    monkeypatch.setattr("hpc_campaign.history_storage.BLOCK_BYTES", request.param)
 
 
 def archive(tmp_path, name="a.aca"):
@@ -208,13 +214,10 @@ def test_history_state_independent_of_storage_order(tmp_path):
     history = _history(a.con)
     expected = _state(history)
     # Rebuild in reverse physical order, including two independent fork tips.
-    rows = [tuple(row)[1:] for row in a.con.execute("SELECT * FROM change_log ORDER BY rowid DESC")]
-    a.con.execute("DELETE FROM change_log")
-    a.con.executemany(
-        "INSERT INTO change_log(uuid,transaction_id,sequence,timestamp_ns,entity_id,object_key,action,"
-        "before_value,after_value,parents) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        rows,
-    )
+    storage = HistoryStorage(a.con)
+    storage.clear()
+    for operation in reversed(list(history.values())):
+        storage.append(operation)
     a.con.commit()
     assert _state(_history(a.con)) == expected
     assert _state(dict(reversed(list(history.items())))) == expected
@@ -291,6 +294,7 @@ def test_upgrade_legacy_additive_tables_blob_and_idempotence(tmp_path):
         a.con.execute(f'DROP TRIGGER "{row[0]}"')
     for table in (
         *DICTIONARY_TABLES,
+        *BLOCK_TABLES,
         "merge_head",
         "merge_meta",
         "entity_identity",
@@ -395,7 +399,7 @@ def test_savepoint_outer_transactions_and_replace(tmp_path):
         a.con.execute("SAVEPOINT outer_transaction")
         host(a, name)
         a.con.execute("RELEASE outer_transaction")
-    transactions = a.con.execute("SELECT DISTINCT transaction_id FROM change_log").fetchall()
+    transactions = {op["transaction_uuid"] for op in _history(a.con).values()}
     assert len(transactions) == 2
     a.con.execute("INSERT OR REPLACE INTO host VALUES ('one','replacement',1,0,'file')")
     a.con.commit()
@@ -447,6 +451,7 @@ def test_migration_failure_is_atomic(tmp_path):
         a.con.execute(f'DROP TRIGGER "{row[0]}"')
     for table in (
         *DICTIONARY_TABLES,
+        *BLOCK_TABLES,
         "merge_head",
         "merge_meta",
         "change_log",

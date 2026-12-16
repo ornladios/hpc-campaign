@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from hpc_campaign.history_storage import DICTIONARY_TABLES, HistoryStorage
+from hpc_campaign.history_storage import BLOCK_TABLES, DICTIONARY_TABLES, HistoryStorage
 from hpc_campaign.manager import Manager
 from hpc_campaign.merge import MergeError, _history, _verify_snapshot, initialize_connection
 
@@ -59,8 +59,8 @@ def test_uuid_transaction_and_role_normalization(tmp_path):
             assert {tuple(r) for r in manager.con.execute(f"SELECT typeof(uuid),length(uuid) FROM {table}")} == {
                 ("blob", 16)
             }
-        assert {r[0] for r in manager.con.execute("SELECT length(parents) FROM change_log")} == {0, 16}
-        assert manager.con.execute("SELECT count(*) FROM change_log WHERE object_key IS NOT NULL").fetchone()[0] == 0
+        assert {r[0] for r in manager.con.execute("SELECT length(parents) FROM history_tail")} == {0, 16}
+        assert manager.con.execute("SELECT count(*) FROM history_tail WHERE object_key IS NOT NULL").fetchone()[0] == 0
         assert not {"entity_uuid", "kind", "writer", "transaction_uuid"} & {
             r[1] for r in manager.con.execute("PRAGMA table_info(change_log)")
         }
@@ -74,7 +74,7 @@ def test_uuid_transaction_and_role_normalization(tmp_path):
 def test_dictionary_allocations_roll_back_with_application_rows(tmp_path):
     manager = manager_at(tmp_path)
     try:
-        tables = (*DICTIONARY_TABLES, "entity_identity", "change_log", "merge_head")
+        tables = (*DICTIONARY_TABLES, *BLOCK_TABLES, "entity_identity", "change_log", "merge_head")
         counts = {t: manager.con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in tables}
         manager.con.execute("SAVEPOINT import")
         manager.con.execute("INSERT INTO dataset(name) VALUES ('123/properties.json')")
@@ -131,9 +131,10 @@ def test_missing_dictionary_entry_rejects_history(tmp_path):
         manager.close()
 
 
-def test_experimental_protocol_is_rejected():
+@pytest.mark.parametrize("protocol", [1, 2])
+def test_experimental_protocol_is_rejected(protocol):
     with sqlite3.connect(":memory:") as con:
         con.execute("CREATE TABLE merge_meta (baseline TEXT, protocol INTEGER)")
-        con.execute("INSERT INTO merge_meta VALUES ('experimental',1)")
+        con.execute("INSERT INTO merge_meta VALUES ('experimental',?)", (protocol,))
         with pytest.raises(MergeError, match="Unsupported merge protocol; rebuild"):
             initialize_connection(con)

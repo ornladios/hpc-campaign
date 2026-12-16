@@ -74,7 +74,7 @@ manager.close()
 Apply recomputes the plan under a destination write lock. It never trusts an
 old preview. Both preview and apply leave the source unchanged. A conflict
 prevents every destination change. Merge requires committed local work, the
-same campaign UUID, the same baseline, protocol 2, and the supported schema.
+same campaign UUID, the same baseline, protocol 3, and the supported schema.
 Independently upgraded 0.7 copies cannot be merged. Upgrade cannot recover
 historical edits: it records only the existing state, including soft deletions.
 Repeated 0.8 upgrades preserve the existing identities and baseline.
@@ -104,7 +104,7 @@ copies. Relationships have portable natural keys; auxiliary identity mappings
 also track their local lifecycle.
 
 Each `change_log` row describes one operation, not one entity. Its operation
-UUID identifies that particular edit; `entity_id` references the affected
+UUID identifies that particular edit; the stored payload's `entity_id` references the affected
 `entity_identity.entityid`. Many edits can reference the same entity. In the
 portable representation, this reference is exposed as `entity_uuid`, and its
 table name as `kind`. These columns are derived rather than repeated in every
@@ -114,10 +114,12 @@ Reusing rowid 17 after deletion creates a different entity UUID, so the old
 operations cannot accidentally target its replacement. The application-level
 `dataset.uuid` remains separate from this general merge identity.
 
-`change_log` retains operation UUID, sequence, a fresh diagnostic timestamp,
-entity reference, portable key, action, before/after values and causal parents.
+`change_log` is an operation index: local `opid`, the unique operation UUID,
+and a block ID/position (both NULL for an uncompressed tail operation).
+Payloads retain sequence, a fresh diagnostic timestamp, entity reference,
+portable key, action, before/after values and causal parents.
 Writer and transaction UUIDs live once in `history_transaction`, referenced
-by the operation's `transaction_id`. `history_action` supplies integer action
+by the payload's `transaction_id`. `history_action` supplies integer action
 codes. Operation, entity, writer, transaction and frontier UUIDs use 16-byte
 BLOBs. Parents are packed consecutive 16-byte UUIDs, including every parent
 at a merge frontier; an empty BLOB represents no parents. When the portable
@@ -154,7 +156,7 @@ a SHA-256 integrity digest, including ciphertext and compressed metadata.
 History and payloads are never garbage-collected.
 
 This normalized layout is the sole supported ACA 0.8 history format, marked
-as protocol 2. Experimental 0.8/protocol-1 archives must be rebuilt. There is
+as protocol 3. Experimental 0.8/protocol-1 and protocol-2 archives must be rebuilt. There is
 no legacy history decoder or migration path. Upgrading 0.7 creates a new
 baseline directly in the normalized layout.
 
@@ -172,15 +174,52 @@ for operation in operations.values():
     print(operation["kind"], operation["action"], operation["entity_uuid"])
 ```
 
-Ordinary SQLite tools can inspect physical storage without those functions:
+Ordinary SQLite tools can inspect the operation index and block allocation
+without decoding functions:
 
 ```sql
-SELECT k.name AS kind, e.local_id, hex(e.uuid) AS entity_uuid, count(*) AS edits
-FROM change_log o
-JOIN entity_identity e ON e.entityid = o.entity_id
-JOIN history_kind k ON k.id = e.kind
-GROUP BY k.name, e.entityid;
+SELECT count(*) AS operations FROM change_log;
+SELECT count(*) AS tail_operations FROM history_tail;
+SELECT id, row_count, raw_size, length(data) AS compressed_bytes
+FROM history_block;
 ```
+
+### Compressed blocks and durable tail
+
+New operations are inserted into `history_tail` and the UUID-unique
+`change_log` index in the same application statement/transaction. Their
+normalized metadata uses the dictionaries above. `history_tail_state` keeps a
+transactional byte count; it is not an in-memory cache. At approximately
+1 MiB of serialized data, the complete tail is sealed automatically into an
+immutable `history_block`, using Zstandard level 3. A single operation larger
+than the target gets its own larger block. Small edits remain durable in the
+uncompressed tail across closes and restarts.
+
+Block rows are compact JSON arrays of the normalized fields. Packed binary
+parents are represented as hex within that serialization and compressed with
+the rest of the block. The operation UUID remains solely in the relational
+index; each block row includes its local operation ID for index validation.
+Each block records its codec, encoding version, decoded byte size, row count,
+SHA-256 of its decoded bytes, and a Zstandard frame checksum. The reader checks
+these plus every block/position pointer, tail byte count, and operation coverage.
+It rejects missing, duplicated, misdirected or corrupt payloads.
+
+Automatic sealing runs inside capture's application SQL statement, or the
+merge/baseline caller's transaction. Inserting the block, redirecting index
+entries, clearing the tail and resetting its byte count roll back together,
+including at savepoints. No previously sealed block is rewritten. Explicit
+`HistoryStorage(con).seal()` can seal a partial tail; it uses a savepoint and
+never commits an existing caller transaction. It is optional for durability.
+
+Merging reads both blocks and tails and expands their local dictionary IDs
+into portable records. Incoming records are re-encoded for the destination
+and appended through the same tail/sealing path; compressed blocks are not
+copied between databases with different dictionary IDs. Operation identities,
+transactions, timestamps, parents and payload contents are retained. Block
+boundaries have no causal meaning. Conflicts and failed writes roll back all
+application, dictionary, index, tail and block changes. Sources are read-only.
+The current merge algorithm still materializes complete portable histories in
+memory; compression reduces disk storage, not that memory requirement.
 
 Persistent AFTER triggers call a connection-local capture function. Identity,
 operation and frontier edits occur inside the same SQLite statement/transaction
