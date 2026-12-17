@@ -8,3 +8,4 @@ Developer guide
    development
    development_host
    campaign_index
+   release_072

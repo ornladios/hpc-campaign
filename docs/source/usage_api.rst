@@ -9,12 +9,8 @@ Usage in Python
 
 `Manager` is the class for creating, modifying, and viewing campaign archive files (`.aca`). It enables full lifecycle management for datasets, replicas, and archival storage locations.
 
-Use ``hpc_campaign.Index`` to build and manage a Campaign Index (``.acx``) over campaign archives. See :ref:`campaign-index` for methods, options, and examples.
-
 A campaign archive name without the required `.aca` extension will be automatically corrected. Relative paths for archive names are resolved using the `campaignstorepath` defined in `~/.config/hpc-campaign/config.yaml` unless directly specified when creating a Manager object. 
 
-
-For recording how data products are created and used, see :doc:`provenance`.
 
 **Global Usage and Options**
 
@@ -67,7 +63,6 @@ Records an archival storage location (e.g., tape system) to the list of known st
 The following `system` types are allowed and understood by ADIOS2 readers: 
 * `https` for a file/tar accessible on a public HTTPS server
 * `s3` for a file/tar accessible with the S3 protocol
-* `globus` for individual objects or BP5 directories on an HTTPS-enabled Globus collection
 * `fs` for a file/tar on a readable file system location
 * `hpss` for the HPSS tape archive system - it cannot be read by ADIOS2
 * `kronos` for the Kronos disk/tape archive system - typically readable by ADIOS2
@@ -89,126 +84,6 @@ Other `system` types that are allowed but for now not understood by ADIOS2 reade
     longhostname="users.nccs.gov",
     note="This is an example TAR file stored on an HTTPS server"
   )
-
-.. _globus-campaign-workflow:
-
-.. rubric:: Globus campaign workflow
-
-The public ORNL Constellation examples use collection UUID
-``57618e0a-2c99-45ff-9694-24141b92fa17`` and its HTTPS origin
-``https://g-e320e6.63720f.75bc.data.globus.org``.
-
-.. rubric:: Add a dataset to a campaign
-
-Registering a Globus replica needs the collection UUID and the path to the
-copy already on the collection. For HDF5 or BP5, first ingest metadata from
-a local copy or use a dataset already in the campaign. Creating the archive
-and adding the replica require **no Globus authentication** when you already
-have this information. The archive stores the UUID and path. You configure
-the HTTPS endpoint when preparing to read the archive.
-
-Run this example from a directory containing the local Chimera HDF5 file.
-It creates ``constellation.aca`` with a replica on ORNL Constellation:
-
-.. code-block:: python
-
-  from pathlib import Path
-
-  from hpc_campaign.manager import Manager
-
-  local = Path("Chimera/D15-3D_Observer-Neutrino_001-500km.h5")
-  manager = Manager("constellation.aca", campaign_store=str(Path.cwd()))
-  manager.open(create=True)
-  try:
-      manager.data(local, name="neutrinos")
-      _, directory_id, archive_id = manager.add_archival_storage(
-          system="globus",
-          host="57618e0a-2c99-45ff-9694-24141b92fa17",
-          directory=(
-              "/gen101/world-shared/doi-data/OLCF/202611/10.13139_OLCF_17425950/"
-              "D15-3D-500km-Public/Observer"
-          ),
-      )
-      manager.archived_replica(
-          "neutrinos", directory_id, archive_id, newpath=local.name, move=True
-      )
-  finally:
-      manager.close()
-
-Here ``move=True`` makes Globus the active replica in the catalog. The local
-file stays on disk. Authentication for opening a protected source file or
-looking up a collection through the Transfer API belongs to that separate
-operation.
-
-.. rubric:: Read a public dataset with ADIOS2
-
-For a public HTTPS object, ADIOS2 needs the collection UUID's HTTPS entry
-in ``~/.config/hpc-campaign/hosts.yaml``. Anonymous reads require **no browser
-login and no access token**. On a machine where the entry is already
-configured, run ``bpls constellation.aca`` directly.
-
-To set up the same collection on a new machine, run:
-
-.. code-block:: console
-
-  hpc_campaign globus login 57618e0a-2c99-45ff-9694-24141b92fa17 \
-    --anonymous --endpoint https://g-e320e6.63720f.75bc.data.globus.org
-  bpls -d -s 0 -c 4 constellation.aca neutrinos/Number
-
-The setup command writes this entry and clears any saved token for the
-collection in the selected credential directory. You can also add the
-entry directly:
-
-.. code-block:: yaml
-
-  57618e0a-2c99-45ff-9694-24141b92fa17:
-    globus-https:
-      protocol: https
-      endpoint: https://g-e320e6.63720f.75bc.data.globus.org
-
-When the public collection's HTTPS origin is unknown, use ``--anonymous``
-without ``--endpoint``. That form asks for Transfer API authorization to
-discover the endpoint and creates an anonymous reader profile.
-
-.. rubric:: Read a protected dataset with ADIOS2
-
-Use the collection UUID recorded for the protected replica and sign in with
-a Globus identity that has read permission on that path. Substitute the
-UUID and archive for your protected dataset. The Constellation object
-above is the public example.
-
-.. code-block:: console
-
-  hpc_campaign globus login PRIVATE_COLLECTION_UUID
-  bpls private.aca
-
-The first browser authorization lets hpc-campaign look up the collection
-through the Transfer API. The second requests its ``https`` scope and, for a
-non-High Assurance mapped collection, ``data_access``.
-
-For a protected collection with a known HTTPS origin that offers both
-scopes, pass ``--endpoint`` to request them in **one browser authorization**:
-
-.. code-block:: console
-
-  hpc_campaign globus login PRIVATE_COLLECTION_UUID \
-    --endpoint https://private-collection.example.org
-  bpls private.aca
-
-This form skips Transfer API discovery. For a protected guest collection
-that offers only ``https``, use the discovery form above. See the
-`Globus HTTPS scope requirements
-<https://docs.globus.org/globus-connect-server/v5/https-access-collections/#required-scopes>`_.
-
-Install ``hpc-campaign[globus]`` for browser login. The registered
-hpc-campaign native app is the default. Set ``HPC_CAMPAIGN_GLOBUS_CLIENT_ID``
-or pass ``--client-id`` to use another native app. The login command stores
-the collection token in an owner-only file in ``~/.config/hpc-campaign/globus``.
-Set ``ADIOS2_GLOBUS_RUNTIME_DIR`` for both programs to use another credential
-directory, including one accessible from the nodes running an MPI job.
-``bpls`` reads the saved token and opens no browser. Run the login command
-again when the token expires. ADIOS2 needs a Unix build with libcurl and a
-collection that supports HTTPS byte ranges.
 
 Replicas of datasets then can be created (in the campaign file) by the `archived_replica` function. Note that hpc-campaign does not copy/move files on disk, someone else has to do that. These commands only record the action into the campaign archive file. 
 
@@ -248,198 +123,6 @@ Example usage:
 
 Additional options for images include:
 * `name="<NAME>"` representation name for the image in the campaign hierarchy
-
-**Register images and visualization sequences from a TAR**
-
-``add_image_tar`` registers selected regular image members as IMAGE datasets
-whose replicas point directly into the TAR. It does not extract the images or
-embed their bytes in the campaign. Each sequence's ``items`` list gives the
-TAR member paths in display order. Other TAR members are ignored by this call,
-so a TAR may also contain BP datasets or other files.
-
-Example:
-
-.. code-block:: python
-
-  manager.data("runs/run001/output.bp", name="run001/output.bp")
-  manager.add_image_tar(
-      "campaign.tar",
-      system="fs",
-      host="archive",
-      directory="/data/campaigns/run001",
-      sequences=[
-          {
-              "name": "run001/density",
-              "vis_type": "heatmap",
-              "source_dataset": "run001/output.bp",
-              "variables": [{"name": "rho", "role": "primary"}],
-              "items": [
-                  "images/vis0/frame000.png",
-                  "images/vis0/frame001.png",
-              ],
-              "thumbnail_name": "images/vis0/frame000.png",
-          },
-          {
-              "name": "run001/temperature",
-              "vis_type": "heatmap",
-              "source_dataset": "run001/output.bp",
-              "variables": [{"name": "temp", "role": "primary"}],
-              "items": ["images/vis1/frame000.png"],
-          },
-      ],
-  )
-
-Use an uncompressed TAR so readers can seek directly to the indexed members.
-Each item must name a regular TAR member that Pillow recognizes as an image.
-The member path is also its dataset name in the campaign and must not already
-exist there. The method returns the registered TAR member paths.
-
-**Visualizations and optional associations**
-
-Use ``visualization`` to add an image or image sequence to the campaign.
-Associations are optional: a visualization can be standalone, link campaign
-files without claiming that variables were used, or record variable uses.
-Use ``source_files`` for files that contributed to or provide context for a
-visualization. Each entry can be a dataset name or a mapping with ``dataset``
-and an optional ``role`` (which defaults to ``source``). Use ``variables`` or
-the variable-specific arguments such as ``color_by`` and ``contour_by`` to
-record variables and their source datasets. Text datasets can be associated as
-files; register them with ``manager.text`` first.
-
-File-backed image inputs follow the same storage rule as ``image``: by default
-the campaign records a reference to the image file, and ``store=True`` embeds
-the image bytes in the archive. In-memory image inputs such as PNG/JPEG bytes,
-PIL Images, and matplotlib Figures have no external file path, so they require
-``store=True``.
-
-Example usage:
-
-.. code-block:: python
-
-  manager.data("runs/run001/output.bp", name="run001/output.bp")
-
-  # png_frames can be paths, PNG/JPEG bytes, PIL Images, or matplotlib Figures.
-  # replace=True makes rerunning a notebook cell update the same visualization.
-  manager.visualization(
-      images=png_frames,
-      source_dataset="run001/output.bp",
-      name="density",
-      kind="heatmap",
-      color_by="rho",
-      steps=[0, 1, 2],
-      store=True,
-      replace=True,
-  )
-
-  manager.visualization(
-      images=overlay_frames,
-      source_dataset="run001/output.bp",
-      name="density_current_overlay",
-      kind="heatmap-contour",
-      color_by="rho",
-      contour_by="current_z",
-      replace=True,
-  )
-
-  manager.visualization(
-      images=line_plot,
-      source_dataset="run001/output.bp",
-      name="mass_over_time",
-      kind="line-plot",
-      x_axis="time",
-      y_axis="mass",
-      replace=True,
-  )
-
-  # Link a context file without associating any variables.
-  manager.visualization(
-      images=readme_illustration,
-      sequence_name="campaign/guide",
-      source_files=[{"dataset": "notes/readme.txt", "role": "context"}],
-      store=True,
-  )
-
-  # A standalone visualization can have no associations.
-  manager.visualization(
-      images=campaign_overview,
-      sequence_name="campaign/overview",
-      store=True,
-  )
-
-If ``name`` is a short token, the visualization sequence is stored under
-``<source_dataset>/visualizations/<name>``. For advanced use, pass
-``sequence_name`` to provide the exact sequence name. If image names are not
-provided explicitly, they are generated as children of the sequence name, using
-``steps`` when supplied.
-
-**Videos**
-
-Use ``video`` to register a video file as an opaque ``VIDEO`` dataset and link
-it to source variables. The campaign stores one physical-time value per video
-frame as visualization-item metadata. By default, the video is referenced in
-place; ``store=True`` embeds its bytes without recompressing them. Frame count
-is read from container metadata with ``ffprobe`` when available. If that count
-is unavailable, pass ``frame_count`` explicitly. ``ffprobe`` is optional and
-is not a Python package dependency. The item records an inferred MIME type from
-the filename; pass ``mime_type`` when the extension is ambiguous or missing.
-
-Provide frame times in exactly one of three ways:
-
-.. code-block:: python
-
-  manager.video(
-      "movie.mp4",
-      name="run001/visualizations/density/movie.mp4",
-      sequence_name="run001/visualizations/density/movie",
-      source_dataset="run001/output.bp",
-      variables=["density"],
-      vis_type="movie",
-      time_range=(0.0, 10.0),  # evenly spans the inclusive endpoints
-      frame_count=101,         # optional when ffprobe reports the count
-  )
-
-Select times from a registered ADIOS or HDF5 time variable by giving one index
-per video frame. The time variable must be available from a local replica when
-the video is added:
-
-.. code-block:: python
-
-  manager.video(
-      "movie.mp4",
-      name="run001/visualizations/density/movie.mp4",
-      source_dataset="run001/output.bp",
-      variables=["density"],
-      vis_type="movie",
-      time_variable=("run001/output.bp", "time"),
-      time_indices=[0, 5, 10, 15],
-  )
-
-For irregular timing that is not stored in a campaign variable, supply one
-physical time per frame with ``frame_times=[...]``. Times must be finite and
-non-decreasing. ``time_unit`` defaults to seconds and is stored with the item
-metadata.
-
-The command-line interface accepts a JSON manifest with the same arguments as
-``Manager.video()``. For example, save the following as ``movie.json`` and run
-``hpc_campaign manager campaign video movie.json``:
-
-.. code-block:: json
-
-  {
-    "file_path": "movie.mp4",
-    "name": "run001/visualizations/density/movie.mp4",
-    "sequence_name": "run001/visualizations/density/movie",
-    "source_dataset": "run001/output.bp",
-    "variables": ["density"],
-    "vis_type": "movie",
-    "time_range": [0.0, 10.0],
-    "frame_count": 101,
-    "store": true
-  }
-
-The manifest can use ``time_variable`` with ``time_indices`` or explicit
-``frame_times`` instead of ``time_range``. Add ``--replace`` to replace an
-existing visualization sequence with the same name.
 
 **4. text**
 
@@ -659,3 +342,138 @@ Comparing the campaign archive size to the data it points to can be done by the 
 
   $ du -sh /path/to/adios-campaign-store/demoproject/test_campaign_001 info.aca
   127K     /path/to/adios-campaign-store/demoproject/test_campaign_001 info.aca
+
+
+.. _globus-campaign-workflow:
+
+Globus campaign workflow
+------------------------
+
+Globus storage uses ``system="globus"`` for individual objects or BP5
+directories on an HTTPS-enabled collection. The storage arguments have these
+specific meanings:
+
+* ``host`` is the collection UUID, rather than a machine hostname or HTTPS URL.
+* ``directory`` is the directory path on that collection.
+* ``newpath`` in ``archived_replica`` is the dataset path relative to that
+  directory (the BP5 directory itself for a BP5 dataset).
+
+The data must already exist on the collection; these calls only record its
+location in the campaign. The collection's HTTPS origin and reader credentials
+are configured separately on the machine reading the campaign.
+
+The public ORNL Constellation examples use collection UUID
+``57618e0a-2c99-45ff-9694-24141b92fa17`` and its HTTPS origin
+``https://g-e320e6.63720f.75bc.data.globus.org``.
+
+.. rubric:: Add a dataset to a campaign
+
+Registering a Globus replica needs the collection UUID and the path to the
+copy already on the collection. For HDF5 or BP5, first ingest metadata from
+a local copy or use a dataset already in the campaign. Creating the archive
+and adding the replica require **no Globus authentication** when you already
+have this information. The archive stores the UUID and path. You configure
+the HTTPS endpoint when preparing to read the archive.
+
+Run this example from a directory containing the local Chimera HDF5 file.
+It creates ``constellation.aca`` with a replica on ORNL Constellation:
+
+.. code-block:: python
+
+  from pathlib import Path
+
+  from hpc_campaign.manager import Manager
+
+  local = Path("Chimera/D15-3D_Observer-Neutrino_001-500km.h5")
+  manager = Manager("constellation.aca", campaign_store=str(Path.cwd()))
+  manager.open(create=True)
+  try:
+      manager.data(local, name="neutrinos")
+      _, directory_id, archive_id = manager.add_archival_storage(
+          system="globus",
+          host="57618e0a-2c99-45ff-9694-24141b92fa17",
+          directory=(
+              "/gen101/world-shared/doi-data/OLCF/202611/10.13139_OLCF_17425950/"
+              "D15-3D-500km-Public/Observer"
+          ),
+      )
+      manager.archived_replica(
+          "neutrinos", directory_id, archive_id, newpath=local.name, move=True
+      )
+  finally:
+      manager.close()
+
+Here ``move=True`` makes Globus the active replica in the catalog. The local
+file stays on disk. Authentication for opening a protected source file or
+looking up a collection through the Transfer API belongs to that separate
+operation.
+
+.. rubric:: Read a public dataset with ADIOS2
+
+For a public HTTPS object, ADIOS2 needs the collection UUID's HTTPS entry
+in ``~/.config/hpc-campaign/hosts.yaml``. Anonymous reads require **no browser
+login and no access token**. On a machine where the entry is already
+configured, run ``bpls constellation.aca`` directly.
+
+To set up the same collection on a new machine, run:
+
+.. code-block:: console
+
+  hpc_campaign globus login 57618e0a-2c99-45ff-9694-24141b92fa17 \
+    --anonymous --endpoint https://g-e320e6.63720f.75bc.data.globus.org
+  bpls -d -s 0 -c 4 constellation.aca neutrinos/Number
+
+The setup command writes this entry and clears any saved token for the
+collection in the selected credential directory. You can also add the
+entry directly:
+
+.. code-block:: yaml
+
+  57618e0a-2c99-45ff-9694-24141b92fa17:
+    globus-https:
+      protocol: https
+      endpoint: https://g-e320e6.63720f.75bc.data.globus.org
+
+When the public collection's HTTPS origin is unknown, use ``--anonymous``
+without ``--endpoint``. That form asks for Transfer API authorization to
+discover the endpoint and creates an anonymous reader profile.
+
+.. rubric:: Read a protected dataset with ADIOS2
+
+Use the collection UUID recorded for the protected replica and sign in with
+a Globus identity that has read permission on that path. Substitute the
+UUID and archive for your protected dataset. The Constellation object
+above is the public example.
+
+.. code-block:: console
+
+  hpc_campaign globus login PRIVATE_COLLECTION_UUID
+  bpls private.aca
+
+The first browser authorization lets hpc-campaign look up the collection
+through the Transfer API. The second requests its ``https`` scope and, for a
+non-High Assurance mapped collection, ``data_access``.
+
+For a protected collection with a known HTTPS origin that offers both
+scopes, pass ``--endpoint`` to request them in **one browser authorization**:
+
+.. code-block:: console
+
+  hpc_campaign globus login PRIVATE_COLLECTION_UUID \
+    --endpoint https://private-collection.example.org
+  bpls private.aca
+
+This form skips Transfer API discovery. For a protected guest collection
+that offers only ``https``, use the discovery form above. See the
+`Globus HTTPS scope requirements
+<https://docs.globus.org/globus-connect-server/v5/https-access-collections/#required-scopes>`_.
+
+Install ``hpc-campaign[globus]`` for browser login. The registered
+hpc-campaign native app is the default. Set ``HPC_CAMPAIGN_GLOBUS_CLIENT_ID``
+or pass ``--client-id`` to use another native app. The login command stores
+the collection token in an owner-only file in ``~/.config/hpc-campaign/globus``.
+Set ``ADIOS2_GLOBUS_RUNTIME_DIR`` for both programs to use another credential
+directory, including one accessible from the nodes running an MPI job.
+``bpls`` reads the saved token and opens no browser. Run the login command
+again when the token expires. ADIOS2 needs a Unix build with libcurl and a
+collection that supports HTTPS byte ranges.
