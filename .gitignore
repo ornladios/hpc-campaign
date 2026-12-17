@@ -199,3 +199,7 @@ tests/heat2d.py
 tests/manual_paramiko5_ssh.py
 
 /dockerfiles/certs/*.crt
+
+# Local private-collection example and inputs
+/examples/create_nersc_campaign.py
+/campaign_testdata.*

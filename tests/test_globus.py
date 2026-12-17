@@ -198,7 +198,9 @@ def test_globus_campaign_storage(tmp_path):
         ) == (directory, "globus")
         with pytest.raises(ValueError, match="absolute collection path"):
             manager.add_archival_storage("globus", COLLECTION, "relative")
-        with pytest.raises(ValueError, match="individual objects"):
-            manager.add_archival_storage("globus", COLLECTION, "/dataset", tarfilename="archive.tar")
+        _, _, tar_archive = manager.add_archival_storage("globus", COLLECTION, "/dataset", tarfilename="archive.tar")
+        assert tuple(
+            manager.cur.execute("select tarname, system from archive where rowid = ?", (tar_archive,)).fetchone()
+        ) == ("archive.tar", "globus")
     finally:
         manager.close()
