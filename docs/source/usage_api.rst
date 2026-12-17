@@ -349,14 +349,19 @@ Comparing the campaign archive size to the data it points to can be done by the 
 Globus campaign workflow
 ------------------------
 
-Globus storage uses ``system="globus"`` for individual objects or BP5
-directories on an HTTPS-enabled collection. The storage arguments have these
+Globus storage uses ``system="globus"`` for individual objects, BP5
+directories, or indexed TAR files on an HTTPS-enabled collection. The storage arguments have these
 specific meanings:
 
 * ``host`` is the collection UUID, rather than a machine hostname or HTTPS URL.
 * ``directory`` is the directory path on that collection.
 * ``newpath`` in ``archived_replica`` is the dataset path relative to that
   directory (the BP5 directory itself for a BP5 dataset).
+
+For a TAR location, provide ``tarfilename`` and the local ``tarfileidx`` to
+``add_archival_storage`` after registering the local datasets, so their metadata
+is embedded before adding archived replicas. Retire the local replicas after
+verifying the TAR offsets.
 
 The data must already exist on the collection; these calls only record its
 location in the campaign. The collection's HTTPS origin and reader credentials

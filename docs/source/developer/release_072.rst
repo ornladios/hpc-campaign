@@ -154,9 +154,16 @@ Globus and connector handoff
 
 Globus storage records use the collection UUID as the campaign host and
 ``globus`` as its protocol. Paths must be absolute collection paths without
-``.`` or ``..`` components. TAR locations are rejected; supported locations
-refer to individual objects or BP5 directories. Registration requires no
-credentials. ADIOS2 performs the eventual remote reads using the HTTPS profile
+``.`` or ``..`` components. Registration accepts individual objects, BP5
+directories, and TAR locations with member offsets supplied by a TAR index.
+Registration requires no credentials. Campaign open and variable listing use
+embedded metadata without probing remote datasets. Remote authentication and
+access errors are reported when payloads are read, including for Globus.
+There is no separate per-item HEAD/one-byte GET access check. HTTPS object size
+is reused within an open transport and invalidated on close; successful access
+is not cached globally across credentials or sessions. Globus TAR reads require corresponding
+ADIOS2 ACA and ACX reader support; readers that still reject TAR locations must
+be updated before using these catalogues. ADIOS2 performs the eventual remote reads using the HTTPS profile
 and credentials prepared by ``globus.py``. See the Globus workflow in
 :doc:`../usage_api` for commands.
 
@@ -180,7 +187,15 @@ current user with owner-only access; credential files are written with mode
 Anonymous preparation removes an existing runtime token. SDK failures are
 reported by error type without exposing response bodies. Keep these properties
 when modifying login or diagnostics. Mocked coverage is in
-``tests/test_globus.py``; actual reads require matching ADIOS2 support.
+``tests/test_globus.py``. Authenticated TAR reads (including BP, HDF5,
+image, and text payloads through ACA and ACX, plus invalid-token rejection)
+are covered by ``tests/test_globus_tar_reads.py``. Run this optional test with
+``HPC_CAMPAIGN_TEST_GLOBUS_TAR=1`` and a matching ADIOS2 build on ``PYTHONPATH``.
+It uses a local TLS range server and test credentials, with no Globus account
+or external collection required. It also checks ACA/ACX listing and index
+creation against unavailable Globus, HTTPS, S3, SSH, and XRootD endpoints.
+Set ``ADIOS2_TEST_BPLS`` to a matching ``bpls`` executable to exercise long
+listings against those endpoints as well.
 
 The SSH connector separately supports ``identity_file`` for the destination
 and ``jumpidentity_file`` for its jump host. Expand and apply each key to its

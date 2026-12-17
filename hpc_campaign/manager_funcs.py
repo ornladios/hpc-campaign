@@ -1819,8 +1819,6 @@ def add_archival_storage(
     if protocol not in ("https", "http", "ftp", "s3", "globus"):
         protocol = ""
     if protocol == "globus":
-        if args.tarfilename or args.tarfileidx:
-            raise ValueError("Globus locations must reference individual objects or BP5 directories")
         args.host = str(uuid.UUID(args.host))
         args.longhostname = args.host
         args.system = protocol
