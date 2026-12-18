@@ -1820,7 +1820,7 @@ def add_archival_storage(
         protocol = ""
     if protocol == "globus":
         args.host = str(uuid.UUID(args.host))
-        args.longhostname = args.host
+        args.longhostname = args.longhostname or args.host
         args.system = protocol
         if not args.directory.startswith("/") or {"..", "."}.intersection(args.directory.split("/")):
             raise ValueError("Globus storage requires an absolute collection path")

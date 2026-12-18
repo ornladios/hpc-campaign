@@ -186,10 +186,16 @@ def test_reject_insecure_runtime_directory(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_globus_campaign_storage(tmp_path):
+@pytest.mark.parametrize("collection_name", ["", "ESnet CERN DTN"])
+def test_globus_campaign_storage(tmp_path, collection_name):
     manager = Manager("globus.aca", campaign_store=str(tmp_path))
     try:
-        host, directory, archive = manager.add_archival_storage("globus", COLLECTION, "/dataset")
+        host, directory, archive = manager.add_archival_storage(
+            "globus", COLLECTION, "/dataset", longhostname=collection_name
+        )
+        assert manager.cur.execute("select longhostname from host where rowid = ?", (host,)).fetchone()[0] == (
+            collection_name or COLLECTION
+        )
         assert tuple(
             manager.cur.execute("select hostname, default_protocol from host where rowid = ?", (host,)).fetchone()
         ) == (COLLECTION, "globus")

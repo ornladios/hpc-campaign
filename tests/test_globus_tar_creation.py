@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from examples.create_globus_campaign import read_globus_info as read_example_globus_info
 from hpc_campaign.taridx import create_tar_index
 from tests.globus_tar_helpers import create_campaign, read_globus_info
 
@@ -74,3 +75,21 @@ def test_reject_mismatched_index(inputs, tmp_path):
 
 def test_parse_info(inputs):
     assert read_globus_info(inputs[2]) == (COLLECTION, "https://collection.example.org", "/private", "data.tar")
+
+
+def test_example_parse_info(inputs):
+    assert read_example_globus_info(inputs[2]) == (
+        "Private test",
+        COLLECTION,
+        "https://collection.example.org",
+        "/private",
+        "data.tar",
+    )
+
+
+@pytest.mark.parametrize("header", ["", "Globus Collection:   ", "Other header"])
+def test_example_requires_collection_name(inputs, header):
+    info = inputs[2]
+    info.write_text(header + "\n" + "\n".join(info.read_text().splitlines()[1:]))
+    with pytest.raises(ValueError, match="must start with"):
+        read_example_globus_info(info)
